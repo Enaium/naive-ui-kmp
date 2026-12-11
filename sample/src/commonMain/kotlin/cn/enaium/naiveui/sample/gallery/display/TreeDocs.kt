@@ -86,9 +86,9 @@ fun TreeDocs() {
 
         DemoSection(
             title = "Cascade checking",
-            description = "With cascade enabled, checking a node checks its whole subtree and " +
-                "parents become checked once every child is checked. Partially checked parents " +
-                "are shown as indeterminate.",
+            description = "Checking a parent checks its enabled descendants. A parent shows a " +
+                "partial check until all its enabled children are checked. A disabled checkbox " +
+                "stops the cascade at that branch.",
             code = """
                 NTree(
                     data = data,

@@ -7,19 +7,24 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -27,12 +32,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import cn.enaium.naiveui.components.NInput
-import cn.enaium.naiveui.components.NButton
-import cn.enaium.naiveui.components.NText
 import cn.enaium.naiveui.icons.NIcon
 import cn.enaium.naiveui.icons.NIcons
 import cn.enaium.naiveui.internal.NPlacement
@@ -44,9 +48,8 @@ import cn.enaium.naiveui.theme.LocalNLocale
 import cn.enaium.naiveui.theme.LocalNTheme
 import cn.enaium.naiveui.theme.NSize
 import cn.enaium.naiveui.theme.nSize
-import kotlin.math.ceil
 
-/** Page range information passed to pagination slots. */
+/** Slot indices are zero-based and inclusive. An empty collection ends at index -1. */
 @Immutable
 data class NPaginationInfo(
     val startIndex: Int,
@@ -63,15 +66,17 @@ data class NPaginationSizeOption(val value: Int, val label: String)
 
 private sealed interface NPageItem {
     data class Page(val value: Int) : NPageItem
-    data class Jump(val forward: Boolean, val target: Int) : NPageItem
+    data class Jump(val forward: Boolean, val pages: IntRange) : NPageItem {
+        val target: Int get() = if (forward) pages.first else pages.last
+    }
 }
 
 /**
  * Pagination with page buttons, ellipsis jumping, optional size picker and
  * quick jumper.
  *
- * Either [pageCount] or [itemCount] determines the number of pages; [pageSize]
- * is used for [itemCount] and for the size picker.
+ * [itemCount] takes precedence over [pageCount]. When [pageSize] is omitted,
+ * the size picker starts with its first option and manages the selected size.
  */
 @Composable
 fun NPagination(
@@ -79,7 +84,41 @@ fun NPagination(
     pageCount: Int? = null,
     onPageChange: (Int) -> Unit = {},
     modifier: Modifier = Modifier,
-    pageSize: Int = 10,
+    pageSize: Int = 0,
+    onPageSizeChange: ((Int) -> Unit)? = null,
+    pageSizes: List<Int> = listOf(10),
+    showSizePicker: Boolean = false,
+    showQuickJumper: Boolean = false,
+    size: NSize? = null,
+    disabled: Boolean = false,
+    simple: Boolean = false,
+    itemCount: Int? = null,
+    pageSlot: Int = 9,
+    pageSizeOptions: List<NPaginationSizeOption> = emptyList(),
+    prefix: (@Composable (NPaginationInfo) -> Unit)? = null,
+    suffix: (@Composable (NPaginationInfo) -> Unit)? = null,
+    prev: (@Composable (NPaginationInfo) -> Unit)? = null,
+    next: (@Composable (NPaginationInfo) -> Unit)? = null,
+    goto: (@Composable () -> Unit)? = null,
+    label: (@Composable (page: Int, active: Boolean) -> Unit)? = null,
+) = NPagination(
+    page = page, pageCount = pageCount, onPageChange = onPageChange, modifier = modifier,
+    pageSize = pageSize, onPageSizeChange = onPageSizeChange, pageSizes = pageSizes,
+    showSizePicker = showSizePicker, showQuickJumper = showQuickJumper, size = size,
+    disabled = disabled, simple = simple, itemCount = itemCount, pageSlot = pageSlot,
+    pageSizeOptions = pageSizeOptions, prefix = prefix, suffix = suffix, prev = prev, next = next,
+    goto = goto, label = label, showQuickJumpDropdown = true,
+)
+
+/** [showQuickJumpDropdown] controls the hover menu of each ellipsis. Clicking still jumps across the gap. */
+@Composable
+fun NPagination(
+    page: Int,
+    showQuickJumpDropdown: Boolean,
+    pageCount: Int? = null,
+    onPageChange: (Int) -> Unit = {},
+    modifier: Modifier = Modifier,
+    pageSize: Int = 0,
     onPageSizeChange: ((Int) -> Unit)? = null,
     pageSizes: List<Int> = listOf(10),
     showSizePicker: Boolean = false,
@@ -111,62 +150,40 @@ fun NPagination(
         NSize.Large -> 18.dp
     }
     val fontSize = theme.fontSizeFor(resolvedSize)
-    val totalPages = (
-        pageCount
-            ?: itemCount?.let { ceil(it.toFloat() / pageSize.coerceAtLeast(1)).toInt() }
-            ?: 1
-        ).coerceAtLeast(1)
+    val inputSize = when (resolvedSize) {
+        NSize.Large -> NSize.Medium
+        NSize.Medium -> NSize.Small
+        NSize.Small, NSize.Tiny -> NSize.Tiny
+    }
+    var internalPageSize by remember {
+        mutableIntStateOf((pageSizeOptions.firstOrNull()?.value ?: pageSizes.firstOrNull() ?: 10).coerceAtLeast(1))
+    }
+    val effectivePageSize = if (pageSize > 0) pageSize else internalPageSize
+    val totalPages = if (itemCount != null) {
+        if (itemCount > 0) (itemCount - 1) / effectivePageSize + 1 else 1
+    } else {
+        (pageCount ?: 1).coerceAtLeast(1)
+    }
     val current = page.coerceIn(1, totalPages)
-    val prefixSlot = prefix
-    val suffixSlot = suffix
-    val gotoSlot = goto
-    val labelSlot = label
+    val totalItems = itemCount?.coerceAtLeast(0)?.toLong() ?: (totalPages.toLong() * effectivePageSize)
+    val start = (current - 1L) * effectivePageSize
     val info = NPaginationInfo(
-        startIndex = if (itemCount != null && itemCount == 0) 0 else (current - 1) * pageSize + 1,
-        endIndex = itemCount?.let { minOf(current * pageSize, it) } ?: (current * pageSize),
+        startIndex = start.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+        endIndex = (minOf(start + effectivePageSize, totalItems) - 1).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
         page = current,
-        pageSize = pageSize,
+        pageSize = effectivePageSize,
         pageCount = totalPages,
-        itemCount = itemCount,
+        itemCount = totalItems.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
     )
-
-    fun goTo(target: Int) {
-        if (disabled) return
-        val next = target.coerceIn(1, totalPages)
-        if (next != page) onPageChange(next)
+    var previousPageSize by remember { mutableIntStateOf(effectivePageSize) }
+    LaunchedEffect(effectivePageSize) {
+        if (previousPageSize != effectivePageSize && page > totalPages) onPageChange(totalPages)
+        previousPageSize = effectivePageSize
     }
 
-    if (simple) {
-        Row(
-            modifier = modifier,
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            PageArrow(
-                forward = false,
-                enabled = !disabled && current > 1,
-                itemHeight = itemHeight,
-                iconSize = iconSize,
-                slot = prev,
-                info = info,
-            ) { goTo(current - 1) }
-            SimplePageInput(
-                page = current,
-                pageCount = totalPages,
-                size = resolvedSize,
-                disabled = disabled,
-                onGo = ::goTo,
-            )
-            PageArrow(
-                forward = true,
-                enabled = !disabled && current < totalPages,
-                itemHeight = itemHeight,
-                iconSize = iconSize,
-                slot = next,
-                info = info,
-            ) { goTo(current + 1) }
-        }
-        return
+    val goTo: (Int) -> Unit = { target ->
+        val next = target.coerceIn(1, totalPages)
+        if (!disabled && next != page) onPageChange(next)
     }
 
     Row(
@@ -174,7 +191,7 @@ fun NPagination(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (prefixSlot != null) prefixSlot(info)
+        prefix?.invoke(info)
         PageArrow(
             forward = false,
             enabled = !disabled && current > 1,
@@ -184,24 +201,26 @@ fun NPagination(
             info = info,
         ) { goTo(current - 1) }
 
-        buildPageItems(current, totalPages, pageSlot).forEach { item ->
-            when (item) {
-                is NPageItem.Page -> PageButton(
-                    page = item.value,
-                    active = item.value == current,
-                    disabled = disabled,
-                    itemHeight = itemHeight,
-                    fontSize = fontSize,
-                    label = labelSlot,
-                    onClick = { goTo(item.value) },
-                )
-                is NPageItem.Jump -> PageJumpButton(
-                    forward = item.forward,
-                    disabled = disabled,
-                    itemHeight = itemHeight,
-                    iconSize = iconSize,
-                    onClick = { goTo(item.target) },
-                )
+        if (simple) {
+            PageJumperInput(current, totalPages, inputSize, disabled, simple = true, onGo = goTo)
+            NText("/ $totalPages", size = fontSize, color = theme.colors.text2)
+        } else {
+            val items = remember(current, totalPages, pageSlot) { buildPageItems(current, totalPages, pageSlot) }
+            items.forEach { item ->
+                key(item) {
+                    when (item) {
+                        is NPageItem.Page -> PageButton(
+                            page = item.value,
+                            active = item.value == current,
+                            disabled = disabled,
+                            itemHeight = itemHeight,
+                            fontSize = fontSize,
+                            label = label,
+                            onClick = { goTo(item.value) },
+                        )
+                        is NPageItem.Jump -> PageJumpButton(item, showQuickJumpDropdown, disabled, itemHeight, iconSize, goTo)
+                    }
+                }
             }
         }
 
@@ -214,13 +233,10 @@ fun NPagination(
             info = info,
         ) { goTo(current + 1) }
 
-        val sizeChange = onPageSizeChange
-        if (showSizePicker && sizeChange != null) {
-            val sizes = if (pageSizeOptions.isNotEmpty()) {
-                pageSizeOptions
-            } else {
-                (pageSizes + pageSize).distinct().sorted().map {
-                    NPaginationSizeOption(it, "$it ${locale.itemsPerPage}")
+        if (!simple && showSizePicker) {
+            val sizes = remember(pageSizeOptions, pageSizes, locale) {
+                pageSizeOptions.ifEmpty {
+                    pageSizes.map { NPaginationSizeOption(it, "$it / ${locale.itemsPerPage}") }
                 }
             }
             var open by remember { mutableStateOf(false) }
@@ -238,8 +254,8 @@ fun NPagination(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     NBaseText(
-                        text = sizes.firstOrNull { it.value == pageSize }?.label
-                            ?: "$pageSize ${locale.itemsPerPage}",
+                        text = sizes.firstOrNull { it.value == effectivePageSize }?.label
+                            ?: "$effectivePageSize / ${locale.itemsPerPage}",
                         style = theme.typography.style(fontSize, color = if (disabled) theme.colors.textDisabled else theme.colors.text2),
                     )
                     NIcon(
@@ -255,9 +271,9 @@ fun NPagination(
                     offset = androidx.compose.ui.unit.IntOffset(0, 4),
                     padding = PaddingValues(4.dp),
                 ) {
-                    Column(Modifier.widthIn(min = 120.dp)) {
+                    Column(Modifier.widthIn(min = 120.dp).width(IntrinsicSize.Max)) {
                         sizes.forEach { option ->
-                            val selected = option.value == pageSize
+                            val selected = option.value == effectivePageSize
                             val interaction = remember(option.value) { MutableInteractionSource() }
                             val hovered by interaction.collectIsHoveredAsState()
                             Row(
@@ -269,7 +285,10 @@ fun NPagination(
                                     .hoverable(interaction)
                                     .nClickable(interaction) {
                                         open = false
-                                        if (!selected) sizeChange(option.value)
+                                        if (!selected && option.value > 0) {
+                                            if (pageSize <= 0) internalPageSize = option.value
+                                            onPageSizeChange?.invoke(option.value)
+                                        }
                                     }
                                     .padding(horizontal = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -293,39 +312,11 @@ fun NPagination(
             }
         }
 
-        if (showQuickJumper) {
-            var quick by remember { mutableStateOf(current.toString()) }
-            LaunchedEffect(current) { quick = current.toString() }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (gotoSlot != null) {
-                    gotoSlot()
-                } else {
-                    NText(locale.jumpTo, size = fontSize, color = theme.colors.text2)
-                }
-                NInput(
-                    value = quick,
-                    onValueChange = { value -> quick = value.filter { it.isDigit() }.take(6) },
-                    modifier = Modifier.width(56.dp),
-                    size = resolvedSize,
-                    disabled = disabled,
-                )
-                NButton(
-                    onClick = {
-                        quick.toIntOrNull()?.let { goTo(it) }
-                        quick = current.toString()
-                    },
-                    size = resolvedSize,
-                    text = true,
-                    disabled = disabled,
-                ) {
-                    NText(locale.go, size = fontSize)
-                }
-            }
+        if (!simple && showQuickJumper) {
+            if (goto != null) goto() else NText(locale.jumpTo, size = fontSize, color = theme.colors.text2)
+            PageJumperInput(current, totalPages, inputSize, disabled, simple = false, onGo = goTo)
         }
-        if (suffixSlot != null) suffixSlot(info)
+        suffix?.invoke(info)
     }
 }
 
@@ -382,33 +373,64 @@ private fun PageButton(
 
 @Composable
 private fun PageJumpButton(
-    forward: Boolean,
+    jump: NPageItem.Jump,
+    showDropdown: Boolean,
     disabled: Boolean,
     itemHeight: Dp,
     iconSize: Dp,
-    onClick: () -> Unit,
+    onGo: (Int) -> Unit,
 ) {
     val theme = LocalNTheme.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    Box(
-        modifier = Modifier
-            .height(itemHeight)
-            .width(itemHeight)
-            .clip(RoundedCornerShape(theme.borderRadius))
-            .hoverable(interaction)
-            .nClickable(interaction, enabled = !disabled, onClick = onClick),
-        contentAlignment = Alignment.Center,
+    var open by remember(disabled, showDropdown) { mutableStateOf(false) }
+    val pointsRight = jump.forward == (LocalLayoutDirection.current == LayoutDirection.Ltr)
+    NPopover(
+        placement = NPlacement.Bottom,
+        showArrow = false,
+        disabled = disabled || !showDropdown,
+        show = open,
+        onUpdateShow = { open = it },
+        duration = 100,
+        width = 60.dp,
+        contentPadding = PaddingValues(vertical = 4.dp),
+        content = {
+            LazyColumn(Modifier.heightIn(max = itemHeight * 4.6f)) {
+                items(jump.pages.last - jump.pages.first + 1) { index ->
+                    val target = jump.pages.first + index
+                    val optionInteraction = remember { MutableInteractionSource() }
+                    val optionHovered by optionInteraction.collectIsHoveredAsState()
+                    Box(
+                        Modifier.fillMaxWidth().height(itemHeight)
+                            .background(if (optionHovered) theme.colors.hover else Color.Transparent)
+                            .hoverable(optionInteraction)
+                            .nClickable(optionInteraction) {
+                                open = false
+                                onGo(target)
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) { NText(target.toString()) }
+                }
+            }
+        },
     ) {
-        NIcon(
-            if (forward) NIcons.FastForward else NIcons.FastBackward,
-            size = iconSize,
-            color = when {
-                disabled -> theme.colors.textDisabled
-                hovered -> theme.colors.primaryHover
-                else -> theme.colors.text2
-            },
-        )
+        Box(
+            Modifier.height(itemHeight).width(itemHeight)
+                .hoverable(interaction, enabled = !disabled)
+                .nClickable(interaction, enabled = !disabled) { onGo(jump.target) },
+            contentAlignment = Alignment.Center,
+        ) {
+            NIcon(
+                icon = if (!hovered) NIcons.More else if (pointsRight) NIcons.FastForward else NIcons.FastBackward,
+                size = iconSize,
+                color = when {
+                    disabled -> theme.colors.textDisabled
+                    hovered -> theme.colors.primaryHover
+                    else -> theme.colors.text2
+                },
+                contentDescription = "${jump.pages.first}–${jump.pages.last}",
+            )
+        }
     }
 }
 
@@ -444,7 +466,7 @@ private fun PageArrow(
             slot(info)
         } else {
             NIcon(
-                if (forward) NIcons.Forward else NIcons.Backward,
+                if (forward == (LocalLayoutDirection.current == LayoutDirection.Ltr)) NIcons.Forward else NIcons.Backward,
                 size = iconSize,
                 color = when {
                     !enabled -> theme.colors.textDisabled
@@ -457,67 +479,53 @@ private fun PageArrow(
 }
 
 @Composable
-private fun SimplePageInput(
+private fun PageJumperInput(
     page: Int,
     pageCount: Int,
     size: NSize,
     disabled: Boolean,
+    simple: Boolean,
     onGo: (Int) -> Unit,
 ) {
-    val theme = LocalNTheme.current
-    var text by remember { mutableStateOf(page.toString()) }
-    LaunchedEffect(page) { text = page.toString() }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        NInput(
-            value = text,
-            onValueChange = { value -> text = value.filter { it.isDigit() }.take(6) },
-            modifier = Modifier.width(48.dp),
-            size = size,
-            disabled = disabled,
-        )
-        NBaseText(
-            text = "/ $pageCount",
-            style = theme.typography.style(theme.typography.fontSize.medium, color = theme.colors.text2),
-        )
-        NButton(
-            onClick = {
-                text.toIntOrNull()?.let(onGo)
-                text = page.toString()
-            },
-            size = size,
-            text = true,
-            disabled = disabled,
-        ) {
-            NText(LocalNLocale.current.go, size = theme.typography.fontSize.medium)
+    var text by remember(page) { mutableStateOf(page.toString()) }
+    var edited by remember(page) { mutableStateOf(false) }
+    val submit: () -> Unit = {
+        if (!disabled && edited) {
+            edited = false
+            if (text.isNotEmpty()) {
+                val target = (text.toIntOrNull() ?: Int.MAX_VALUE).coerceIn(1, pageCount)
+                text = if (simple) page.toString() else ""
+                onGo(target)
+            }
         }
     }
+    NInput(
+        value = text,
+        onValueChange = { value ->
+            text = value.filter { it in '0'..'9' }
+            edited = true
+        },
+        modifier = Modifier.width(if (simple) 48.dp else 56.dp),
+        size = size,
+        disabled = disabled,
+        onPressEnter = submit,
+        onBlur = submit,
+    )
 }
 
 private fun buildPageItems(current: Int, pageCount: Int, pageSlot: Int): List<NPageItem> {
     val slot = pageSlot.coerceAtLeast(5)
-    if (pageCount <= slot) {
-        return (1..pageCount).map { NPageItem.Page(it) }
+    if (pageCount <= slot) return (1..pageCount).map(NPageItem::Page)
+
+    val before = (slot - 5) / 2
+    val after = slot - 5 - before
+    val start = (current - before).coerceIn(3, pageCount - slot + 3)
+    val end = (current.toLong() + after).coerceIn(slot - 2L, pageCount - 2L).toInt()
+    return buildList {
+        add(NPageItem.Page(1))
+        add(if (start > 3) NPageItem.Jump(false, 2 until start) else NPageItem.Page(2))
+        for (page in start..end) add(NPageItem.Page(page))
+        add(if (end < pageCount - 2) NPageItem.Jump(true, end + 1 until pageCount) else NPageItem.Page(pageCount - 1))
+        add(NPageItem.Page(pageCount))
     }
-    val items = mutableListOf<NPageItem>()
-    if (current <= slot - 2) {
-        for (i in 1..slot - 2) items += NPageItem.Page(i)
-        items += NPageItem.Jump(forward = true, target = (current + 5).coerceAtMost(pageCount))
-        items += NPageItem.Page(pageCount)
-    } else if (current >= pageCount - (slot - 3)) {
-        items += NPageItem.Page(1)
-        items += NPageItem.Jump(forward = false, target = (current - 5).coerceAtLeast(1))
-        for (i in pageCount - (slot - 3)..pageCount) items += NPageItem.Page(i)
-    } else {
-        val window = slot - 4
-        val start = (current - window / 2).coerceIn(2, pageCount - window)
-        items += NPageItem.Page(1)
-        items += NPageItem.Jump(forward = false, target = (current - 5).coerceAtLeast(1))
-        for (i in start until start + window) items += NPageItem.Page(i)
-        items += NPageItem.Jump(forward = true, target = (current + 5).coerceAtMost(pageCount))
-        items += NPageItem.Page(pageCount)
-    }
-    return items
 }

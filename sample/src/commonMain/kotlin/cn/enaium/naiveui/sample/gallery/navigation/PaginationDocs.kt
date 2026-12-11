@@ -80,7 +80,7 @@ NPagination(
 
         DemoSection(
             title = "Quick jumper",
-            description = "The `goto` slot replaces the default jump label. Enter a page and press Go.",
+            description = "The `goto` slot replaces the jump label. Type a page number and press Enter or leave the field to jump.",
         ) {
             var page by remember { mutableStateOf(2) }
             var secondPage by remember { mutableStateOf(2) }

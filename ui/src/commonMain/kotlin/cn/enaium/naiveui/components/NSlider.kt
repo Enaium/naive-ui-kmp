@@ -2,11 +2,11 @@ package cn.enaium.naiveui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -14,7 +14,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.absoluteOffset
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -22,7 +23,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -33,19 +38,24 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -53,6 +63,8 @@ import cn.enaium.naiveui.theme.LocalNTheme
 import cn.enaium.naiveui.theme.NSize
 import cn.enaium.naiveui.theme.nSize
 import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 private fun NSize.sliderHandle(): Dp = when (this) {
@@ -65,6 +77,60 @@ private fun NSize.sliderHandle(): Dp = when (this) {
 private fun defaultSliderFormat(value: Float): String {
     val rounded = (value * 100f).roundToInt() / 100f
     return if (rounded == rounded.toInt().toFloat()) rounded.toInt().toString() else rounded.toString()
+}
+
+private class SliderSelection(
+    val min: Float,
+    val max: Float,
+    val step: Float,
+    val marks: Set<Float>,
+    val marksOnly: Boolean,
+) {
+    private val scale = step.toString().lowercase().let { text ->
+        val fractionDigits = text.substringBefore('e').substringAfter('.', "").trimEnd('0').length
+        val exponent = text.substringAfter('e', "0").toInt()
+        10.0.pow((fractionDigits - exponent).coerceAtLeast(0))
+    }
+
+    // ProgressBarRangeInfo describes equally spaced steps. A rail with off-grid marks is irregular.
+    val semanticsSteps = if (marksOnly || step <= 0f) 0 else {
+        val intervals = (max - min) / step
+        if (intervals >= 1f && intervals % 1f == 0f && marks.all { (it - min) / step % 1f == 0f }) {
+            intervals.toInt() - 1
+        } else 0
+    }
+
+    fun clamp(value: Float): Float = minOf(max, maxOf(min, value))
+
+    private fun roundToPrecision(value: Double): Double =
+        kotlin.math.sign(value) * floor(abs(value) * scale + 0.5) / scale
+
+    fun nearest(point: Float, current: Float): Float {
+        if (!marksOnly && step <= 0f) return current
+        val grid = if (marksOnly) current else {
+            val index = floor(((point - min) / step).toDouble() + 0.5)
+            roundToPrecision(min + index * step).toFloat()
+        }
+        val mark = marks.minByOrNull { abs(it - point) }
+        return clamp(if (mark != null && abs(mark - point) <= abs(grid - point)) mark else grid)
+    }
+
+    fun adjacent(current: Float, direction: Int): Float {
+        if (!marksOnly && step <= 0f) return current
+        var next: Float? = null
+        if (!marksOnly) {
+            val position = roundToPrecision(current.toDouble() / step)
+            val lower = floor(position)
+            val index = if (direction > 0) lower + 1 else if (position == lower) lower - 1 else lower
+            next = roundToPrecision(index * step).toFloat()
+        }
+        for (mark in marks) {
+            if ((mark - current) * direction > 0 && (next == null || abs(mark - current) < abs(next - current))) {
+                next = mark
+            }
+        }
+        return clamp(next ?: current)
+    }
 }
 
 /**
@@ -129,25 +195,28 @@ fun NSlider(
     val canvasWidth = if (vertical && markLabels.isNotEmpty()) handle + labelArea + 14.dp else handle
     val horizontalHeight = tooltipInset + handle + if (markLabels.isNotEmpty()) marksArea else 0.dp
 
-    val handles = buildList {
-        add(value)
-        secondValue?.let { add(it) }
-        addAll(extraValues)
+    val selection = remember(min, max, step, markLabels, snapToMarks) {
+        SliderSelection(min, max, step, markLabels.keys, snapToMarks)
     }
+    val handles = buildList {
+        add(selection.clamp(value))
+        secondValue?.let { add(selection.clamp(it)) }
+        extraValues.forEach { add(selection.clamp(it)) }
+    }
+    val focusRequesters = remember(handles.size) { List(handles.size) { FocusRequester() } }
     val enabled = !disabled
     val range = handles.size > 1
-    val fillLow = if (range) (handles.minOrNull() ?: min) else min
-    val fillHigh = if (range) (handles.maxOrNull() ?: value) else value
+    val fillLow = if (range) handles.min() else min
+    val fillHigh = if (range) handles.max() else handles[0]
 
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val focused by interaction.collectIsFocusedAsState()
+    var focusedHandle by remember { mutableStateOf(-1) }
     var dragging by remember { mutableStateOf(false) }
     var draggedHandle by remember { mutableStateOf(0) }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
 
-    val currentValue by rememberUpdatedState(value)
-    val currentSecond by rememberUpdatedState(secondValue)
+    val hasSecond by rememberUpdatedState(secondValue != null)
     val currentHandles by rememberUpdatedState(handles)
     val currentExtras by rememberUpdatedState(extraValues)
     val latestOnValueChange by rememberUpdatedState(onValueChange)
@@ -168,117 +237,82 @@ fun NSlider(
         val height = canvasSize.height.toFloat()
         val raw = if (vertical) {
             val available = (height - handlePx).coerceAtLeast(1f)
-            1f - ((position.y - handlePx / 2f) / available).coerceIn(0f, 1f)
+            1f - (position.y - handlePx / 2f) / available
         } else {
             val available = (width - handlePx).coerceAtLeast(1f)
-            ((position.x - handlePx / 2f) / available).coerceIn(0f, 1f)
+            (position.x - handlePx / 2f) / available
         }
         val fraction = if (reverse) 1f - raw else raw
         return min + fraction * (max - min)
     }
 
-    fun snap(v: Float): Float {
-        val lowerBound = minOf(min, max)
-        val upperBound = maxOf(min, max)
-        val clamped = v.coerceIn(lowerBound, upperBound)
-        if (snapToMarks && markLabels.isNotEmpty()) {
-            return markLabels.keys.minByOrNull { abs(it - clamped) } ?: clamped
-        }
-        if (step <= 0f) return clamped
-        val steps = ((clamped - min) / step).roundToInt()
-        return (min + steps * step).coerceIn(lowerBound, upperBound)
-    }
-
-    fun commit(target: Int, raw: Float) {
-        val snapped = snap(raw)
-        when (target) {
-            0 -> if (snapped != currentValue) latestOnValueChange(snapped)
-            1 -> {
-                val upper = currentSecond ?: return
-                if (snapped != upper) latestOnSecondValueChange?.invoke(snapped)
-            }
+    fun commit(target: Int, next: Float): Boolean {
+        if (next == currentHandles.getOrNull(target)) return false
+        when {
+            target == 0 -> latestOnValueChange(next)
+            target == 1 && hasSecond -> (latestOnSecondValueChange ?: return false)(next)
             else -> {
-                val extras = currentExtras
-                val index = target - 2
-                if (index in extras.indices && snapped != extras[index]) {
-                    val next = extras.toMutableList()
-                    next[index] = snapped
-                    latestOnExtraValuesChange?.invoke(next)
+                val index = target - if (hasSecond) 2 else 1
+                val callback = latestOnExtraValuesChange ?: return false
+                val extras = currentExtras.toMutableList()
+                extras[index] = next
+                callback(extras)
+            }
+        }
+        return true
+    }
+
+    val pointerModifiers = if (enabled) {
+        Modifier.pointerInput(selection, vertical, reverse, handlePx, focusRequesters) {
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                if (down.type == PointerType.Mouse && !currentEvent.buttons.isPrimaryPressed) return@awaitEachGesture
+                val point = valueAt(down.position)
+                val target = currentHandles.indices.minBy { abs(point - currentHandles[it]) }
+                down.consume()
+                focusRequesters[target].requestFocus()
+                draggedHandle = target
+                dragging = true
+                try {
+                    latestOnDragStart?.invoke()
+                    commit(target, selection.nearest(point, currentHandles[target]))
+                    drag(down.id) { change ->
+                        commit(target, selection.nearest(valueAt(change.position), currentHandles[target]))
+                        change.consume()
+                    }
+                } finally {
+                    dragging = false
+                    latestOnDragEnd?.invoke()
                 }
             }
         }
-    }
+    } else Modifier
 
-    fun pickHandle(v: Float): Int =
-        currentHandles.indices.minByOrNull { abs(v - currentHandles[it]) } ?: 0
-
-    val gestureKeys = listOf(min, max, step, vertical, reverse, snapToMarks, marks, disabled)
-
-    val pointerModifiers = if (!enabled) {
-        Modifier
-    } else {
-        Modifier
-            .pointerInput(gestureKeys) {
-                detectTapGestures { position ->
-                    val target = pickHandle(valueAt(position))
-                    draggedHandle = target
-                    commit(target, valueAt(position))
-                }
-            }
-            .pointerInput(gestureKeys) {
-                var target = 0
-                detectDragGestures(
-                    onDragStart = { position ->
-                        target = pickHandle(valueAt(position))
-                        draggedHandle = target
-                        dragging = true
-                        commit(target, valueAt(position))
-                        latestOnDragStart?.invoke()
-                    },
-                    onDrag = { change, _ ->
-                        change.consume()
-                        commit(target, valueAt(change.position))
-                    },
-                    onDragEnd = {
-                        dragging = false
-                        latestOnDragEnd?.invoke()
-                    },
-                    onDragCancel = { dragging = false },
-                )
-            }
-    }
-
-    val keyboardModifier = if (enabled && keyboard) {
+    fun handleKeys(index: Int): Modifier = if (enabled && keyboard) {
         Modifier.onKeyEvent { event ->
             if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
-            val delta = when (event.key) {
-                Key.DirectionRight, Key.DirectionUp -> if (step > 0f) step else (max - min) / 100f
-                Key.DirectionLeft, Key.DirectionDown -> if (step > 0f) -step else -(max - min) / 100f
-                Key.PageUp -> (max - min) / 10f
-                Key.PageDown -> -(max - min) / 10f
-                else -> null
+            val current = currentHandles[index]
+            val direction = when (event.key) {
+                Key.DirectionRight -> if (!vertical && reverse) -1 else 1
+                Key.DirectionLeft -> if (!vertical && reverse) 1 else -1
+                Key.DirectionUp -> if (vertical && reverse) -1 else 1
+                Key.DirectionDown -> if (vertical && reverse) 1 else -1
+                else -> 0
             }
-            if (delta != null) {
-                val current = currentHandles.getOrNull(draggedHandle) ?: currentValue
-                commit(draggedHandle, current + delta)
-                true
-            } else {
-                when (event.key) {
-                    Key.MoveHome -> {
-                        commit(draggedHandle, min)
-                        true
-                    }
-                    Key.MoveEnd -> {
-                        commit(draggedHandle, max)
-                        true
-                    }
-                    else -> false
+            val next = if (direction != 0) selection.adjacent(current, direction) else {
+                val target = when (event.key) {
+                    Key.MoveHome -> min
+                    Key.MoveEnd -> max
+                    Key.PageUp -> current + (max - min) / 10f
+                    Key.PageDown -> current - (max - min) / 10f
+                    else -> return@onKeyEvent false
                 }
+                selection.nearest(target, current)
             }
+            commit(index, next)
+            true
         }
-    } else {
-        Modifier
-    }
+    } else Modifier
 
     val sizeModifier = if (vertical) {
         Modifier.fillMaxHeight().heightIn(min = 120.dp).width(canvasWidth)
@@ -286,21 +320,11 @@ fun NSlider(
         Modifier.fillMaxWidth().height(horizontalHeight)
     }
 
-    Box(modifier.then(sizeModifier)) {
-        Canvas(
-            Modifier
-                .fillMaxSize()
-                .onSizeChanged { canvasSize = it }
-                .semantics {
-                    if (!range) {
-                        progressBarRangeInfo = ProgressBarRangeInfo(value, min..max)
-                    }
-                }
-                .then(keyboardModifier)
-                .focusable(interactionSource = interaction, enabled = enabled)
-                .hoverable(interaction)
-                .then(pointerModifiers),
-        ) {
+    Box(
+        modifier.then(sizeModifier).onSizeChanged { canvasSize = it }.hoverable(interaction).then(pointerModifiers),
+        contentAlignment = AbsoluteAlignment.TopLeft,
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
         val width = this.size.width
         val height = this.size.height
         val alpha = if (disabled) theme.opacityDisabled else 1f
@@ -341,7 +365,7 @@ fun NSlider(
         val highPos = positionFor(fillHigh)
         val fillStart = minOf(lowPos, highPos)
         val fillEnd = maxOf(lowPos, highPos)
-        if (fillEnd > fillStart) {
+        if (handles.size <= 2 && fillEnd > fillStart) {
             if (vertical) {
                 drawRoundRect(
                     color = fillColor,
@@ -362,7 +386,7 @@ fun NSlider(
         // Marks.
         if (markLabels.isNotEmpty()) {
             markLabels.forEach { (markValue, label) ->
-                val active = markValue in fillLow..fillHigh
+                val active = handles.size <= 2 && markValue in fillLow..fillHigh
                 val pos = positionFor(markValue)
                 val dotColor = if (active) fillColor else colors.card
                 val dotBorder = if (active) fillColor else railColor
@@ -399,7 +423,7 @@ fun NSlider(
             } else {
                 Offset(positionFor(v), centerY)
             }
-            if (isActiveHandle && focused && enabled) {
+            if (isActiveHandle && enabled) {
                 drawCircle(
                     color = colors.primary.copy(alpha = 0.2f),
                     radius = handlePx / 2f + 4.dp.toPx(),
@@ -420,14 +444,14 @@ fun NSlider(
         }
         if (thumb == null) {
             handles.forEachIndexed { index, handleValue ->
-                drawHandle(handleValue, index == draggedHandle)
+                drawHandle(handleValue, index == focusedHandle)
             }
         }
 
         // Tooltip.
         val tooltipValue: Float? = when {
             range -> if (dragging && tooltip) currentHandles.getOrNull(draggedHandle) else null
-            showTooltip || ((dragging || hovered) && tooltip && enabled) -> value
+            tooltip && (showTooltip || ((dragging || hovered || focusedHandle == 0) && enabled)) -> handles[0]
             else -> null
         }
         if (tooltipValue != null) {
@@ -472,8 +496,7 @@ fun NSlider(
         if (markContent != null && markLabels.isNotEmpty()) {
             NSliderMarkOverlay(
                 marks = markLabels,
-                low = fillLow,
-                high = fillHigh,
+                activeRange = if (handles.size <= 2) fillLow..fillHigh else null,
                 min = min,
                 max = max,
                 reverse = reverse,
@@ -484,31 +507,30 @@ fun NSlider(
             )
         }
 
-        if (thumb != null && canvasSize.width > 0) {
-            val widthPx = canvasSize.width.toFloat()
-            val heightPx = canvasSize.height.toFloat()
-            fun thumbOffsetPx(v: Float): Offset {
-                val fraction = fractionOf(v)
-                return if (vertical) {
-                    Offset(handlePx / 2f, heightPx - handlePx / 2f - fraction * (heightPx - handlePx))
-                } else {
-                    Offset(
-                        handlePx / 2f + fraction * (widthPx - handlePx),
-                        tooltipInsetPx + handlePx / 2f,
-                    )
+        handles.forEachIndexed { index, handleValue ->
+            Box(
+                Modifier.absoluteOffset {
+                    val fraction = fractionOf(handleValue)
+                    if (vertical) {
+                        IntOffset(0, ((1f - fraction) * (canvasSize.height - handlePx)).roundToInt())
+                    } else {
+                        IntOffset((fraction * (canvasSize.width - handlePx)).roundToInt(), tooltipInsetPx.roundToInt())
+                    }
                 }
-            }
-            handles.forEach { handleValue ->
-                val point = thumbOffsetPx(handleValue)
-                Box(
-                    Modifier.offset(
-                        x = with(density) { (point.x - handlePx / 2f).toDp() },
-                        y = with(density) { (point.y - handlePx / 2f).toDp() },
-                    ),
-                ) {
-                    thumb(handleValue)
-                }
-            }
+                    .sizeIn(minWidth = handle, minHeight = handle)
+                    .semantics {
+                        progressBarRangeInfo = ProgressBarRangeInfo(handleValue, min..max, selection.semanticsSteps)
+                        if (enabled) {
+                            setProgress { commit(index, selection.nearest(it, currentHandles[index])) }
+                        } else disabled()
+                    }
+                    .focusRequester(focusRequesters[index])
+                    .onFocusChanged {
+                        if (it.isFocused) focusedHandle = index else if (focusedHandle == index) focusedHandle = -1
+                    }
+                    .then(handleKeys(index))
+                    .focusable(enabled),
+            ) { thumb?.invoke(handleValue) }
         }
     }
 }
@@ -516,8 +538,7 @@ fun NSlider(
 @Composable
 private fun NSliderMarkOverlay(
     marks: Map<Float, String>,
-    low: Float,
-    high: Float,
+    activeRange: ClosedFloatingPointRange<Float>?,
     min: Float,
     max: Float,
     reverse: Boolean,
@@ -530,7 +551,7 @@ private fun NSliderMarkOverlay(
     Layout(
         content = {
             values.forEach { markValue ->
-                content(markValue, markValue in low..high)
+                content(markValue, activeRange?.contains(markValue) == true)
             }
         },
         modifier = Modifier.fillMaxSize(),

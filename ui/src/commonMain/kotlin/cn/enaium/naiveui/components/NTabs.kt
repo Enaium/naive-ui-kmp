@@ -12,25 +12,31 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,10 +45,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -62,6 +78,7 @@ import cn.enaium.naiveui.internal.nTopBorder
 import cn.enaium.naiveui.theme.LocalNTheme
 import cn.enaium.naiveui.theme.NSize
 import cn.enaium.naiveui.theme.nSize
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /** Visual style of a tab header. */
@@ -117,16 +134,22 @@ class NTabPane(
     val disabled: Boolean = false,
     val closable: Boolean? = null,
     val icon: ImageVector? = null,
-    val displayDirective: NTabsDisplayDirective = NTabsDisplayDirective.If,
+    displayDirective: NTabsDisplayDirective? = null,
     val content: (@Composable () -> Unit)? = null,
-)
+) {
+    internal val inheritsDisplayDirective = displayDirective == null
+    val displayDirective: NTabsDisplayDirective = displayDirective ?: NTabsDisplayDirective.If
+}
 
 /**
  * Tabs with line, bar, card and segment styles and top, bottom, left and right
  * placements.
  *
  * Pass [value] to control the active tab or leave it null for internal state.
- * Closing and adding tabs is reported through [onClose] and [onAdd].
+ * [defaultValue] initializes an uncontrolled selection. Without it the first pane is selected.
+ * Card tabs report close and add requests through [onClose] and [onAdd].
+ * [addDisabled] keeps the add button visible while disabling it.
+ * [onBeforeLeaveAsync] can postpone activation after [onBeforeLeave] allows it.
  */
 @Composable
 fun NTabs(
@@ -156,17 +179,39 @@ fun NTabs(
     onBeforeLeave: ((String, String?) -> Boolean)? = null,
     panes: List<NTabPane> = emptyList(),
     paneContentPadding: Dp = 12.dp,
+    defaultValue: String? = null,
+    addDisabled: Boolean = false,
+    onBeforeLeaveAsync: (suspend (String, String?) -> Boolean)? = null,
 ) {
-    var internalValue by remember { mutableStateOf<String?>(null) }
-    val current = value
-        ?: internalValue
-        ?: panes.firstOrNull { !it.disabled }?.name
+    var internalValue by remember { mutableStateOf(value ?: defaultValue ?: panes.firstOrNull()?.name) }
+    val current = value ?: internalValue
+    val latestOnValueChange by rememberUpdatedState(onValueChange)
+    val selectionScope = key(current) { rememberCoroutineScope() }
+    var changeId by remember { mutableIntStateOf(0) }
 
-    fun select(name: String) {
-        if (disabled) return
-        if (onBeforeLeave?.invoke(name, current) == false) return
-        if (value == null) internalValue = name
-        onValueChange(name)
+    fun activate(name: String) {
+        latestOnValueChange(name)
+        internalValue = name
+    }
+
+    val select: (String) -> Unit = select@{ name ->
+        if (disabled) return@select
+        val request = ++changeId
+        if (name == current || onBeforeLeave?.invoke(name, current) == false) return@select
+        if (onBeforeLeaveAsync == null) {
+            activate(name)
+        } else {
+            selectionScope.launch {
+                val allowed = try {
+                    onBeforeLeaveAsync(name, current)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    false
+                }
+                if (allowed && request == changeId) activate(name)
+            }
+        }
     }
 
     val resolvedSize = nSize(size)
@@ -186,7 +231,8 @@ fun NTabs(
             tabPadding = tabPadding,
             tabMinWidth = tabMinWidth,
             closable = closable,
-            addable = addable,
+            addable = addable && type == NTabsType.Card,
+            addDisabled = addDisabled || disabled,
             animated = animated,
             disabled = disabled,
             trigger = trigger,
@@ -197,7 +243,7 @@ fun NTabs(
             prefix = prefix,
             suffix = suffix,
             state = state,
-            onSelect = ::select,
+            onSelect = select,
             onClose = onClose,
             onAdd = onAdd,
         )
@@ -238,49 +284,26 @@ private fun TabPanes(
     defaultDirective: NTabsDisplayDirective,
     modifier: Modifier,
 ) {
-    val visited = remember { mutableStateMapOf<String, Boolean>() }
-    LaunchedEffect(current) {
-        if (current != null) visited[current] = true
-    }
-    val composeAll = panes.any {
-        val directive = if (it.displayDirective == NTabsDisplayDirective.If) defaultDirective else it.displayDirective
-        directive != NTabsDisplayDirective.If
-    }
+    val renderedNames = remember { mutableSetOf<String>() }
     Box(modifier) {
-        if (!composeAll) {
-            key(current) {
-                panes.firstOrNull { it.name == current }?.content?.invoke()
-            }
-        } else {
-            panes.forEach { pane ->
-                key(pane.name) {
-                    val directive = if (pane.displayDirective == NTabsDisplayDirective.If) {
-                        defaultDirective
-                    } else {
-                        pane.displayDirective
-                    }
-                    when {
-                        pane.name == current -> pane.content?.invoke()
-                        directive == NTabsDisplayDirective.Show -> HiddenPane(pane)
-                        directive == NTabsDisplayDirective.ShowLazy && visited[pane.name] == true -> HiddenPane(pane)
-                    }
+        panes.forEach { pane ->
+            key(pane.name) {
+                val directive = if (pane.inheritsDisplayDirective) defaultDirective else pane.displayDirective
+                val active = current == pane.name
+                if (active || directive == NTabsDisplayDirective.Show ||
+                    (directive == NTabsDisplayDirective.ShowLazy && pane.name in renderedNames)
+                ) {
+                    if (pane.name !in renderedNames) SideEffect { renderedNames.add(pane.name) }
+                    Box(if (active) Modifier else hiddenPaneModifier) { pane.content?.invoke() }
                 }
             }
         }
     }
 }
 
-/** Composes a pane for state retention without giving it layout space. */
-@Composable
-private fun HiddenPane(pane: NTabPane) {
-    Box(
-        Modifier.layout { measurable, constraints ->
-            measurable.measure(constraints)
-            layout(0, 0) {}
-        },
-    ) {
-        pane.content?.invoke()
-    }
+// Keep the same composition when a retained pane is hidden. Its children need no measurement.
+private val hiddenPaneModifier = Modifier.clearAndSetSemantics {}.layout { _, constraints ->
+    layout(constraints.minWidth, constraints.minHeight) {}
 }
 
 @Composable
@@ -294,6 +317,7 @@ private fun TabHeader(
     tabMinWidth: Dp,
     closable: Boolean,
     addable: Boolean,
+    addDisabled: Boolean,
     animated: Boolean,
     disabled: Boolean,
     trigger: NTabsTrigger,
@@ -335,25 +359,26 @@ private fun TabHeader(
     val lineBorder = type == NTabsType.Line
     val headerShape = RoundedCornerShape(theme.borderRadius)
 
-    fun selectPane(name: String) = onSelect(name)
-
     val tabContent: @Composable (NTabPane, Modifier) -> Unit = { pane, itemModifier ->
-        TabItem(
-            pane = pane,
-            active = pane.name == current,
-            type = type,
-            fontSize = fontSize,
-            tabPadding = tabPadding,
-            tabMinWidth = tabMinWidth,
-            closable = pane.closable ?: closable,
-            disabled = disabled || pane.disabled,
-            trigger = trigger,
-            onSelect = { selectPane(pane.name) },
-            onClose = { onClose?.invoke(pane.name) },
-            modifier = itemModifier.onGloballyPositioned { coordinates ->
-                bounds[pane.name] = coordinates.boundsInParent()
-            },
-        )
+        key(pane.name) {
+            DisposableEffect(pane.name) { onDispose { bounds.remove(pane.name) } }
+            TabItem(
+                pane = pane,
+                active = pane.name == current,
+                type = type,
+                fontSize = fontSize,
+                tabPadding = tabPadding,
+                tabMinWidth = tabMinWidth,
+                closable = type == NTabsType.Card && (pane.closable ?: closable),
+                disabled = disabled || pane.disabled,
+                trigger = trigger,
+                onSelect = { onSelect(pane.name) },
+                onClose = { onClose?.invoke(pane.name) },
+                modifier = itemModifier.onGloballyPositioned { coordinates ->
+                    bounds[pane.name] = coordinates.boundsInParent()
+                },
+            )
+        }
     }
 
     fun scrollToCurrent() {
@@ -367,12 +392,15 @@ private fun TabHeader(
     }
 
     LaunchedEffect(centerActiveTab, current, activeRect, scrollState.viewportSize) {
-        if (centerActiveTab && activeRect != null && !vertical) {
-            val viewport = scrollState.viewportSize
-            if (viewport > 0) {
-                val target = (activeRect.left + activeRect.width / 2 - viewport / 2).toInt()
-                scrollState.animateScrollTo(target.coerceIn(0, scrollState.maxValue))
+        val viewport = scrollState.viewportSize
+        if (activeRect != null && !vertical && viewport > 0) {
+            val target = when {
+                centerActiveTab -> (activeRect.left + activeRect.width / 2 - viewport / 2).toInt()
+                activeRect.left < scrollState.value -> activeRect.left.toInt()
+                activeRect.right > scrollState.value + viewport -> activeRect.right.toInt() - viewport
+                else -> return@LaunchedEffect
             }
+            scrollState.animateScrollTo(target.coerceIn(0, scrollState.maxValue))
         }
     }
     LaunchedEffect(state, activeRect) {
@@ -383,6 +411,7 @@ private fun TabHeader(
         Box(
             Modifier
                 .widthIn(min = 100.dp)
+                .width(IntrinsicSize.Max)
                 .then(
                     when {
                         !lineBorder -> Modifier
@@ -395,7 +424,7 @@ private fun TabHeader(
                 if (prefixContent != null) prefixContent()
                 panes.forEach { pane -> tabContent(pane, Modifier.fillMaxWidth()) }
                 if (addable) {
-                    AddTab(modifier = Modifier.fillMaxWidth(), onAdd = onAdd)
+                    AddTab(trigger, addDisabled, onAdd, Modifier.fillMaxWidth())
                 }
                 if (suffixContent != null) suffixContent()
             }
@@ -415,7 +444,8 @@ private fun TabHeader(
         return
     }
 
-    val scrollableHeader = showScrollButton || centerActiveTab
+    val scrollableHeader = type == NTabsType.Card || showScrollButton || centerActiveTab
+    val showArrows = showScrollButton && scrollState.maxValue in 1 until Int.MAX_VALUE
     Box(
         Modifier
             .fillMaxWidth()
@@ -429,7 +459,8 @@ private fun TabHeader(
     ) {
         if (scrollableHeader) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                if (showScrollButton) {
+                prefixContent?.invoke()
+                if (showArrows) {
                     ScrollArrow(false) {
                         scope.launch {
                             scrollState.animateScrollTo(
@@ -440,15 +471,15 @@ private fun TabHeader(
                 }
                 Box(
                     Modifier
-                        .weight(1f)
+                        .weight(1f, fill = false)
                         .horizontalScroll(scrollState),
                 ) {
                     Box {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Start) {
-                            if (prefixContent != null) prefixContent()
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = if (type == NTabsType.Card) Arrangement.spacedBy(4.dp) else Arrangement.Start,
+                        ) {
                             panes.forEach { pane -> tabContent(pane, Modifier) }
-                            if (addable) AddTab(onAdd = onAdd)
-                            if (suffixContent != null) suffixContent()
                         }
                         if (showBar) {
                             val align = if (placement == NTabsPlacement.Top) Alignment.BottomStart else Alignment.TopStart
@@ -464,7 +495,7 @@ private fun TabHeader(
                         }
                     }
                 }
-                if (showScrollButton) {
+                if (showArrows) {
                     ScrollArrow(true) {
                         scope.launch {
                             scrollState.animateScrollTo(
@@ -473,6 +504,8 @@ private fun TabHeader(
                         }
                     }
                 }
+                if (addable) AddTab(trigger, addDisabled, onAdd)
+                suffixContent?.invoke()
             }
         } else {
             val railModifier = if (type == NTabsType.Segment) {
@@ -487,33 +520,13 @@ private fun TabHeader(
             Row(
                 modifier = railModifier,
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = if (type == NTabsType.Card) {
-                    Arrangement.spacedBy(4.dp)
-                } else {
-                    justifyContent.arrangement()
-                },
+                horizontalArrangement = justifyContent.arrangement(),
             ) {
                 if (prefixContent != null) prefixContent()
                 panes.forEach { pane ->
                     val itemModifier = if (type == NTabsType.Segment) Modifier.weight(1f) else Modifier
-                    TabItem(
-                        pane = pane,
-                        active = pane.name == current,
-                        type = type,
-                        fontSize = fontSize,
-                        tabPadding = tabPadding,
-                        tabMinWidth = tabMinWidth,
-                        closable = pane.closable ?: closable,
-                        disabled = disabled || pane.disabled,
-                        trigger = trigger,
-                        onSelect = { selectPane(pane.name) },
-                        onClose = { onClose?.invoke(pane.name) },
-                        modifier = itemModifier.onGloballyPositioned { coordinates ->
-                            bounds[pane.name] = coordinates.boundsInParent()
-                        },
-                    )
+                    tabContent(pane, itemModifier)
                 }
-                if (addable) AddTab(onAdd = onAdd)
                 if (suffixContent != null) suffixContent()
             }
             if (showBar) {
@@ -612,15 +625,16 @@ private fun TabItem(
     } else {
         Modifier
     }
-    LaunchedEffect(hovered, trigger, disabled) {
-        if (hovered && trigger == NTabsTrigger.Hover && !disabled) onSelect()
-    }
     val base = modifier
+        .semantics(mergeDescendants = true) {
+            role = Role.Tab
+            selected = active
+            if (disabled) disabled()
+        }
         .clip(shape)
         .background(background)
         .then(borderModifier)
-        .hoverable(interaction)
-        .nClickable(interaction, enabled = !disabled, onClick = onSelect)
+        .tabTrigger(trigger, disabled, interaction, onSelect)
     Row(
         modifier = base
             .then(if (tabMinWidth > 0.dp) Modifier.widthIn(min = tabMinWidth) else Modifier)
@@ -644,28 +658,68 @@ private fun TabItem(
         )
         if (closable) {
             Spacer(Modifier.width(4.dp))
-            NCloseButton(onClick = onClose, size = 16.dp, iconSize = 10.dp)
+            val closeModifier = Modifier.semantics { contentDescription = "Close ${pane.tab}" }
+            if (disabled) {
+                Box(closeModifier.size(16.dp).semantics { disabled() }, contentAlignment = Alignment.Center) {
+                    NIcon(NIcons.Close, size = 10.dp, color = theme.colors.textDisabled)
+                }
+            } else {
+                NCloseButton(onClick = onClose, modifier = closeModifier, size = 16.dp, iconSize = 10.dp)
+            }
         }
     }
 }
 
 @Composable
-private fun AddTab(modifier: Modifier = Modifier, onAdd: (() -> Unit)?) {
+private fun Modifier.tabTrigger(
+    trigger: NTabsTrigger,
+    disabled: Boolean,
+    interaction: MutableInteractionSource,
+    onActivate: () -> Unit,
+): Modifier {
+    val base = hoverable(interaction, enabled = !disabled)
+    if (trigger == NTabsTrigger.Click) {
+        return base.nClickable(interaction, enabled = !disabled) { if (!disabled) onActivate() }
+    }
+    if (disabled) return base
+    val latestActivate by rememberUpdatedState(onActivate)
+    return base.pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent()
+                if (event.type == PointerEventType.Enter && event.changes.any { it.type != PointerType.Touch }) {
+                    latestActivate()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddTab(trigger: NTabsTrigger, disabled: Boolean, onAdd: (() -> Unit)?, modifier: Modifier = Modifier) {
     val theme = LocalNTheme.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(theme.borderRadius))
-            .hoverable(interaction)
-            .nClickable(interaction, onClick = { onAdd?.invoke() })
+            .semantics {
+                role = Role.Button
+                contentDescription = "Add tab"
+                if (disabled) disabled()
+            }
+            .tabTrigger(trigger, disabled, interaction) { onAdd?.invoke() }
             .padding(horizontal = 10.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         NIcon(
             NIcons.Add,
             size = 16.dp,
-            color = if (hovered) theme.colors.primaryHover else theme.colors.icon,
+            color = when {
+                disabled -> theme.colors.textDisabled
+                hovered -> theme.colors.primaryHover
+                else -> theme.colors.icon
+            },
         )
     }
 }

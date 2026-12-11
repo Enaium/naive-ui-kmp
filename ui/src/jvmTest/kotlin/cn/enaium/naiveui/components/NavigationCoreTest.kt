@@ -5,13 +5,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import kotlin.test.Test
@@ -231,9 +236,13 @@ class NavigationCoreTest {
                 onPageChange = { page = it },
             )
         }
-        onNode(hasSetTextAction()).performTextReplacement("7")
-        onNodeWithText("Confirm").performClick()
+        val jumper = onNode(hasSetTextAction())
+        jumper.performClick().performTextReplacement("7")
+        jumper.performKeyInput { pressKey(Key.Enter) }
         runOnIdle { assertEquals(7, page) }
+        jumper.performTextReplacement("1")
+        jumper.performKeyInput { pressKey(Key.Enter) }
+        runOnIdle { assertEquals(1, page) }
     }
 
     @Test
@@ -249,10 +258,138 @@ class NavigationCoreTest {
                 onPageSizeChange = { pageSize = it },
             )
         }
-        onNodeWithText("10 page").performClick()
-        waitUntil { onAllNodesWithText("20 page").fetchSemanticsNodes().isNotEmpty() }
-        onAllNodesWithText("20 page")[0].performClick()
+        onNodeWithText("10 / page").performClick()
+        onNodeWithText("20 / page").performClick()
         runOnIdle { assertEquals(20, pageSize) }
+    }
+
+    @Test
+    fun paginationSlotsUseZeroBasedInclusiveIndicesAndPreferItemCount() = runComposeUiTest {
+        var page by mutableStateOf(3)
+        var itemCount by mutableStateOf<Int?>(12)
+        var pageSize by mutableStateOf(5)
+        var simple by mutableStateOf(true)
+        setNContent {
+            NPagination(
+                page = page,
+                pageCount = 20,
+                itemCount = itemCount,
+                pageSize = pageSize,
+                simple = simple,
+                prefix = { NText("${it.startIndex}..${it.endIndex}") },
+                suffix = { NText("${it.pageCount} pages, ${it.itemCount} items") },
+            )
+        }
+        onNodeWithText("10..11").assertExists()
+        onNodeWithText("3 pages, 12 items").assertExists()
+        runOnIdle {
+            itemCount = 0
+            simple = false
+        }
+        onNodeWithText("0..-1").assertExists()
+        onNodeWithText("1 pages, 0 items").assertExists()
+        runOnIdle { itemCount = null }
+        onNodeWithText("10..14").assertExists()
+        onNodeWithText("20 pages, 100 items").assertExists()
+        runOnIdle {
+            page = 16_777_217
+            itemCount = 16_777_217
+            pageSize = 1
+        }
+        onNodeWithText("16777216..16777216").assertExists()
+        onNodeWithText("16777217 pages, 16777217 items").assertExists()
+        runOnIdle {
+            page = Int.MAX_VALUE
+            itemCount = Int.MAX_VALUE
+            pageSize = 100
+        }
+        onNodeWithText("2147483600..2147483646").assertExists()
+    }
+
+    @Test
+    fun paginationEllipsesNavigateToAdjacentHiddenPages() = runComposeUiTest {
+        var page by mutableStateOf(1)
+        var slots by mutableStateOf(9)
+        setNContent { NPagination(page, pageCount = 100, pageSlot = slots, onPageChange = { page = it }) }
+        onNodeWithContentDescription("8–99").performClick()
+        runOnIdle { assertEquals(8, page) }
+        onNodeWithContentDescription("2–5").performClick()
+        runOnIdle {
+            assertEquals(5, page)
+            slots = 8
+            page = 8
+        }
+        onNodeWithText("7").assertExists()
+        onNodeWithText("10").assertExists()
+        onNodeWithContentDescription("11–99").performClick()
+        runOnIdle { assertEquals(11, page) }
+    }
+
+    @Test
+    fun paginationHoverOffersHiddenPagesAndClosesWhenPageChanges() = runComposeUiTest {
+        var page by mutableStateOf(1)
+        var showDropdown by mutableStateOf(true)
+        setNContent {
+            NPagination(page, pageCount = 1_000_000_000, onPageChange = { page = it }, showQuickJumpDropdown = showDropdown)
+        }
+        onNodeWithContentDescription("8–999999999").performMouseInput { moveTo(center) }
+        waitUntil { onAllNodesWithText("9").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("999999998").assertDoesNotExist()
+        onNodeWithText("9").performClick()
+        runOnIdle { assertEquals(9, page) }
+        onNodeWithText("1000000000").performClick()
+        onNodeWithContentDescription("2–999999993").performMouseInput { moveTo(center) }
+        waitUntil { onAllNodesWithText("3").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("1").performClick()
+        runOnIdle { assertEquals(1, page) }
+        onAllNodesWithText("3").assertCountEquals(1)
+        runOnIdle { showDropdown = false }
+        val ellipsis = onNodeWithContentDescription("8–999999999")
+        ellipsis.performMouseInput { moveTo(center) }
+        mainClock.advanceTimeBy(250)
+        onNodeWithText("9").assertDoesNotExist()
+        ellipsis.performClick()
+        runOnIdle { assertEquals(8, page) }
+    }
+
+    @Test
+    fun paginationSimpleJumperCommitsOnBlurAndClampsLongInputOnEnter() = runComposeUiTest {
+        var page by mutableStateOf(1)
+        val changes = mutableListOf<Int>()
+        setNContent {
+            Column {
+                NPagination(page, pageCount = 2_000_000, simple = true, onPageChange = { page = it; changes.add(it) })
+                NInput("", {}, placeholder = "Next field")
+            }
+        }
+        val jumper = onAllNodes(hasSetTextAction())[0]
+        jumper.performClick().performTextReplacement("a1234567")
+        onAllNodes(hasSetTextAction())[1].performClick()
+        runOnIdle { assertEquals(listOf(1_234_567), changes) }
+        jumper.performClick().performTextReplacement("9999999999999")
+        jumper.performKeyInput { pressKey(Key.Enter) }
+        onAllNodes(hasSetTextAction())[1].performClick()
+        runOnIdle { assertEquals(listOf(1_234_567, 2_000_000), changes) }
+    }
+
+    @Test
+    fun paginationUsesFirstSizeOptionAndClampsPageAfterSizeChange() = runComposeUiTest {
+        var page by mutableStateOf(5)
+        setNContent {
+            NPagination(
+                page = page,
+                itemCount = 101,
+                pageSizes = listOf(23, 50, 10),
+                showSizePicker = true,
+                onPageChange = { page = it },
+                suffix = { NText("${it.page} of ${it.pageCount}") },
+            )
+        }
+        onNodeWithText("5 of 5").assertExists()
+        onNodeWithText("23 / page").performClick()
+        onNodeWithText("50 / page").performClick()
+        onNodeWithText("3 of 3").assertExists()
+        runOnIdle { assertEquals(3, page) }
     }
 
     @Test

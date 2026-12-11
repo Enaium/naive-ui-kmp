@@ -1,14 +1,23 @@
 package cn.enaium.naiveui.components
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.MouseButton
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
@@ -20,8 +29,12 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import kotlinx.datetime.LocalDate
@@ -649,6 +662,142 @@ class DataEntryPickerTest {
     }
 
     @Test
+    fun sliderPressSelectsAnOffGridMarkBeforeRelease() = runComposeUiTest {
+        val events = mutableListOf<String>()
+        setNContent {
+            NSlider(
+                0f, { events += "value $it" }, Modifier.testTag("slider"),
+                step = 20f, marks = mapOf(50f to "Middle"),
+                onDragStart = { events += "start" }, onDragEnd = { events += "end" },
+            )
+        }
+        val rail = onNodeWithTag("slider")
+        rail.performMouseInput {
+            moveTo(center)
+            press(MouseButton.Secondary)
+            release(MouseButton.Secondary)
+        }
+        runOnIdle { assertTrue(events.isEmpty()) }
+        rail.performMouseInput { press(MouseButton.Primary) }
+        runOnIdle { assertEquals(listOf("start", "value 50.0"), events) }
+        rail.performMouseInput { release(MouseButton.Primary) }
+        runOnIdle { assertEquals(listOf("start", "value 50.0", "end"), events) }
+        onNode(SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo(0f, 0f..100f)))
+            .assertExists()
+    }
+
+    @Test
+    fun rangeSliderKeepsThePressedHandleWhenDraggingAcrossAnother() = runComposeUiTest {
+        var first by mutableStateOf(0f)
+        var second by mutableStateOf(80f)
+        setNContent {
+            NSlider(first, { first = it }, Modifier.testTag("range"), secondValue = second, onSecondValueChange = { second = it })
+        }
+        onNodeWithTag("range").performTouchInput {
+            down(Offset(0f, center.y))
+            moveTo(Offset(right - 1f, center.y))
+            up()
+        }
+        runOnIdle { assertEquals(100f to 80f, first to second) }
+    }
+
+    @Test
+    fun sliderArrowsVisitRestrictedMarksOnTheFocusedRangeHandle() = runComposeUiTest {
+        val changes = mutableListOf<Float>()
+        var second by mutableStateOf(70f)
+        setNContent {
+            NSlider(
+                20f, { error("The first handle moved") }, Modifier.testTag("range"),
+                secondValue = second, onSecondValueChange = { second = it; changes += it },
+                marks = mapOf(30f to "Low", 70f to "High"), snapToMarks = true, reverse = true,
+            )
+        }
+        val secondHandle = onNode(SemanticsMatcher.expectValue(
+            SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo(70f, 0f..100f),
+        ))
+        secondHandle.performSemanticsAction(SemanticsActions.RequestFocus)
+        secondHandle.assertIsFocused()
+        val rail = onNodeWithTag("range")
+        rail.performKeyInput { pressKey(Key.DirectionRight) }
+        runOnIdle { assertEquals(listOf(30f), changes) }
+        rail.performKeyInput { pressKey(Key.DirectionRight) }
+        rail.performKeyInput { pressKey(Key.DirectionUp) }
+        runOnIdle { assertEquals(listOf(30f, 70f), changes) }
+    }
+
+    @Test
+    fun verticalReversedSliderUsesMarksBetweenNumericSteps() = runComposeUiTest {
+        var value by mutableStateOf(0.4f)
+        setNContent {
+            NSlider(
+                value, { value = it }, Modifier.height(140.dp).testTag("slider"),
+                max = 1f, step = 0.2f, marks = mapOf(0.45f to "Mark"), vertical = true, reverse = true,
+            )
+        }
+        onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress))
+            .performSemanticsAction(SemanticsActions.RequestFocus)
+        val rail = onNodeWithTag("slider")
+        rail.performKeyInput { pressKey(Key.DirectionDown) }
+        runOnIdle { assertEquals(0.45f, value) }
+        rail.performKeyInput { pressKey(Key.DirectionRight) }
+        runOnIdle { assertEquals(0.6f, value) }
+        rail.performKeyInput { pressKey(Key.DirectionUp) }
+        runOnIdle { assertEquals(0.45f, value) }
+    }
+
+    @Test
+    fun sliderCannotMoveWithZeroStepOrAnEmptyRestrictedMarkSet() = runComposeUiTest {
+        var marksOnly by mutableStateOf(false)
+        val changes = mutableListOf<Float>()
+        setNContent {
+            NSlider(40f, { changes += it }, Modifier.testTag("slider"), step = if (marksOnly) 1f else 0f, snapToMarks = marksOnly)
+        }
+        val rail = onNodeWithTag("slider")
+        rail.performTouchInput { click(Offset(right - 1f, center.y)) }
+        rail.performKeyInput { pressKey(Key.DirectionRight) }
+        runOnIdle { marksOnly = true }
+        rail.performTouchInput { click(Offset(1f, center.y)) }
+        rail.performKeyInput { pressKey(Key.DirectionLeft) }
+        runOnIdle { assertTrue(changes.isEmpty()) }
+    }
+
+    @Test
+    fun disablingSliderKeyboardPreservesPointerSelection() = runComposeUiTest {
+        var value by mutableStateOf(0f)
+        val changes = mutableListOf<Float>()
+        setNContent {
+            NSlider(
+                value, { value = it; changes += it }, Modifier.testTag("slider"),
+                max = 0.5f, step = 0.1f, keyboard = false,
+            )
+        }
+        val rail = onNodeWithTag("slider")
+        rail.performTouchInput { click(Offset(width / 2f, center.y)) }
+        rail.performKeyInput { pressKey(Key.DirectionLeft) }
+        runOnIdle { assertEquals(listOf(0.3f), changes) }
+    }
+
+    @Test
+    fun sliderAccessibilityAdjustsAnExtraHandleWithNoSecondValue() = runComposeUiTest {
+        var extras by mutableStateOf(listOf(20f, 65f))
+        var disabled by mutableStateOf(false)
+        setNContent {
+            NSlider(
+                0f, { error("The first handle moved") }, extraValues = extras, onExtraValuesChange = { extras = it },
+                step = 10f, disabled = disabled,
+            )
+        }
+        onNode(SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo(65f, 0f..100f, 9)))
+            .performSemanticsAction(SemanticsActions.SetProgress) { it(84f) }
+        runOnIdle {
+            assertEquals(listOf(20f, 80f), extras)
+            disabled = true
+        }
+        onNode(SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo(80f, 0f..100f, 9)))
+            .assertIsNotEnabled().assert(SemanticsMatcher.keyNotDefined(SemanticsActions.SetProgress))
+    }
+
+    @Test
     fun rateClickSelectsStarCount() = runComposeUiTest {
         var value by mutableStateOf(0)
         setNContent {
@@ -691,6 +840,100 @@ class DataEntryPickerTest {
         }
         onNodeWithTag("rate").performTouchInput { click(Offset(80.dp.toPx(), center.y)) }
         runOnIdle { assertEquals(3.5f, value) }
+    }
+
+    @Test
+    fun rateGapAndTouchSelectionDoNotReportMouseHover() = runComposeUiTest {
+        val selections = mutableListOf<Float>()
+        val previews = mutableListOf<Float?>()
+        setNContent {
+            NRatePrecise(0f, { selections += it }, Modifier.testTag("rate"), onHoverValueChange = { previews += it })
+        }
+        onNodeWithTag("rate").performTouchInput {
+            click(Offset(23.dp.toPx(), center.y))
+            click(Offset(28.dp.toPx(), center.y))
+            click(Offset(44.dp.toPx(), center.y))
+        }
+        runOnIdle {
+            assertEquals(listOf(1.5f, 2f), selections)
+            assertTrue(previews.isEmpty())
+        }
+    }
+
+    @Test
+    fun clearingAHalfRatingEndsPreviewUntilEnteringAnotherStar() = runComposeUiTest {
+        var value by mutableStateOf(1.5f)
+        val previews = mutableListOf<Float?>()
+        setNContent {
+            NRatePrecise(
+                value, { value = it }, Modifier.testTag("rate"), clearable = true,
+                onHoverValueChange = { previews += it },
+            )
+        }
+        val rate = onNodeWithTag("rate")
+        rate.performMouseInput {
+            moveTo(Offset(28.dp.toPx(), center.y))
+            moveTo(Offset(29.dp.toPx(), center.y))
+            press(MouseButton.Primary)
+            release(MouseButton.Primary)
+            moveTo(Offset(43.dp.toPx(), center.y))
+        }
+        runOnIdle {
+            assertEquals(0f, value)
+            assertEquals(listOf(1.5f, null), previews)
+        }
+        rate.performMouseInput { moveTo(Offset(53.dp.toPx(), center.y)) }
+        runOnIdle { assertEquals(listOf(1.5f, null, 2.5f), previews) }
+    }
+
+    @Test
+    fun rateKeyboardStopsAtBoundaryAndReadonlyRemovesAdjustment() = runComposeUiTest {
+        var readonly by mutableStateOf(false)
+        var value by mutableStateOf(4.5f)
+        val changes = mutableListOf<Float>()
+        setNContent {
+            NRatePrecise(value, { value = it; changes += it }, Modifier.testTag("rate"), readonly = readonly)
+        }
+        val rate = onNodeWithTag("rate")
+        rate.performSemanticsAction(SemanticsActions.RequestFocus)
+        rate.performKeyInput { pressKey(Key.DirectionRight) }
+        runOnIdle { assertEquals(listOf(5f), changes) }
+        rate.performKeyInput { pressKey(Key.DirectionRight) }
+        runOnIdle { readonly = true }
+        rate.assert(SemanticsMatcher.keyNotDefined(SemanticsActions.SetProgress))
+        rate.performTouchInput { click(Offset(1.dp.toPx(), center.y)) }
+        runOnIdle { assertEquals(listOf(5f), changes) }
+    }
+
+    @Test
+    fun readonlyRateDropsTheLivePreviewAndIgnoresNewHover() = runComposeUiTest {
+        val previews = mutableListOf<Float?>()
+        var readonly by mutableStateOf(false)
+        setNContent {
+            NRatePrecise(
+                2f, { error("Readonly rate changed") }, Modifier.testTag("rate"), readonly = readonly,
+                onHoverValueChange = { previews += it },
+            )
+        }
+        val rate = onNodeWithTag("rate")
+        rate.performMouseInput { moveTo(Offset(54.dp.toPx(), center.y)) }
+        runOnIdle {
+            assertEquals(listOf<Float?>(2.5f), previews)
+            readonly = true
+        }
+        rate.performMouseInput { moveTo(Offset(80.dp.toPx(), center.y)) }
+        rate.performTouchInput { click(Offset(80.dp.toPx(), center.y)) }
+        runOnIdle { assertEquals(listOf(2.5f, null), previews) }
+    }
+
+    @Test
+    fun integerRateKeyboardCommitsWholeStarsWhenHalfPreviewIsEnabled() = runComposeUiTest {
+        var value by mutableStateOf(2)
+        setNContent { NRate(value, { value = it }, Modifier.testTag("rate"), allowHalf = true) }
+        val rate = onNodeWithTag("rate")
+        rate.performSemanticsAction(SemanticsActions.RequestFocus)
+        rate.performKeyInput { pressKey(Key.DirectionUp) }
+        runOnIdle { assertEquals(3, value) }
     }
 
     @Test

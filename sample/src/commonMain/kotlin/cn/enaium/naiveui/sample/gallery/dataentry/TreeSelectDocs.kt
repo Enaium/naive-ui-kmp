@@ -203,8 +203,8 @@ fun TreeSelectDocs() {
 
         DemoSection(
             title = "Checkbox",
-            description = "Checkboxes with cascading checks. Checking a parent checks every " +
-                "descendant; partially checked parents are indeterminate.",
+            description = "Checking a parent checks its enabled descendants. Partially checked " +
+                "parents are indeterminate.",
             code = """NTreeSelect(
     options = options,
     value = values,
@@ -251,21 +251,14 @@ fun TreeSelectDocs() {
                 "checked node and Child reports leaves only.",
         ) {
             var strategy by remember { mutableStateOf(NTreeCheckStrategy.All) }
-            var value by remember {
-                mutableStateOf<Any?>(
-                    listOf<Any>("Drive My Car", "Norwegian Wood", "Nowhere Man"),
-                )
-            }
+            var value by remember { mutableStateOf<Any?>(listOf("Come Together", "Here Comes the Sun")) }
             Column(Modifier.width(340.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     NTreeCheckStrategy.entries.forEach { entry ->
                         NButton(
                             type = if (strategy == entry) NButtonType.Primary else NButtonType.Default,
                             size = NSize.Small,
-                            onClick = {
-                                strategy = entry
-                                value = listOf<Any>("Drive My Car", "Norwegian Wood", "Nowhere Man")
-                            },
+                            onClick = { strategy = entry },
                         ) { NText(entry.name) }
                     }
                 }
@@ -335,6 +328,7 @@ fun TreeSelectDocs() {
                     filterable = true,
                     multiple = true,
                     checkable = true,
+                    cascade = false,
                     clearable = true,
                 )
             }
@@ -384,6 +378,7 @@ fun TreeSelectDocs() {
     loadingKeys = loadingKeys,
     checkable = true,
     multiple = true,
+    cascade = true,
 )""",
         ) {
             var options by remember {

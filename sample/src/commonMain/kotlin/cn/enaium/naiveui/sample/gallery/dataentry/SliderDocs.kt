@@ -76,7 +76,7 @@ NSlider(start, { start = it }, secondValue = end, onSecondValueChange = { end = 
 
         DemoSection(
             title = "Mark",
-            description = "Marks add labels and dots to the track. The dots between the selected handles are highlighted.",
+            description = "Marks are selectable alongside the step values. The dots between the two handles are highlighted.",
             code = """
 val marks = mapOf(34f to "Amazing", 75f to "Good")
 
@@ -215,7 +215,7 @@ var handles by remember { mutableStateOf(listOf(50f, 70f, 80f, 90f)) }
 
 NSlider(
     value = handles[0],
-    onValueChange = { handles = handles.toMutableList().also { it[0] = ${'$'}it } },
+    onValueChange = { v -> handles = handles.toMutableList().also { it[0] = v } },
     secondValue = handles[1],
     onSecondValueChange = { v -> handles = handles.toMutableList().also { it[1] = v } },
     extraValues = handles.drop(2),

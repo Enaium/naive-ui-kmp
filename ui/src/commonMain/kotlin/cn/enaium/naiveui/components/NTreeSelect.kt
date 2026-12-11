@@ -42,6 +42,9 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -78,13 +81,6 @@ enum class NTreeCheckStrategy { All, Parent, Child }
 enum class NTreeSelectNodeBehavior { Default, ToggleExpand, ToggleSelect, ToggleCheck, None }
 
 private data class NTreeRow(val option: NTreeSelectOption, val level: Int)
-
-private fun NTreeSelectOption.descendants(): List<NTreeSelectOption> = buildList {
-    children.forEach {
-        add(it)
-        addAll(it.descendants())
-    }
-}
 
 private fun List<NTreeSelectOption>.collectRows(
     expanded: Set<Any>,
@@ -138,84 +134,6 @@ private fun List<NTreeSelectOption>.filterTree(query: String): List<NTreeSelectO
         }
     }
 
-/** Expands checked parent keys into all of their descendants. */
-private fun List<NTreeSelectOption>.expandChecked(raw: Set<Any>): Set<Any> {
-    if (raw.isEmpty()) return raw
-    val result = raw.toMutableSet()
-    fun markAll(node: NTreeSelectOption) {
-        result.add(node.key)
-        node.children.forEach(::markAll)
-    }
-    fun visit(node: NTreeSelectOption) {
-        if (raw.contains(node.key)) markAll(node) else node.children.forEach(::visit)
-    }
-    forEach(::visit)
-    return result
-}
-
-private fun isVisuallyChecked(
-    node: NTreeSelectOption,
-    checked: Set<Any>,
-    cascade: Boolean,
-): Boolean {
-    if (!cascade || node.children.isEmpty()) return node.key in checked
-    val active = node.children.filter { it.checkbox && !it.disabled }
-    if (active.isEmpty()) return node.key in checked
-    return active.all { isVisuallyChecked(it, checked, cascade) }
-}
-
-private fun hasCheckedDescendant(node: NTreeSelectOption, checked: Set<Any>): Boolean =
-    node.children.any { isVisuallyChecked(it, checked, true) || hasCheckedDescendant(it, checked) }
-
-/**
- * Keeps cascade checks canonical. [NTreeCheckStrategy.All] reports every
- * checked node, [NTreeCheckStrategy.Parent] only the highest fully checked
- * ones and [NTreeCheckStrategy.Child] only leaves.
- */
-private fun List<NTreeSelectOption>.canonicalChecked(
-    raw: Set<Any>,
-    cascade: Boolean,
-    strategy: NTreeCheckStrategy,
-): List<Any> {
-    if (!cascade) return raw.toList()
-    val fullyChecked = mutableMapOf<Any, Boolean>()
-    fun compute(node: NTreeSelectOption): Boolean {
-        val checked = if (node.children.isEmpty()) {
-            node.key in raw
-        } else {
-            val active = node.children.filter { it.checkbox && !it.disabled }
-            if (active.isEmpty()) node.key in raw else active.map { compute(it) }.all { it }
-        }
-        fullyChecked[node.key] = checked
-        return checked
-    }
-    forEach { compute(it) }
-    if (strategy == NTreeCheckStrategy.Child) {
-        val result = LinkedHashSet<Any>()
-        fun collect(node: NTreeSelectOption) {
-            if (node.children.isEmpty() && fullyChecked[node.key] == true && !node.disabled) {
-                result.add(node.key)
-            }
-            node.children.forEach(::collect)
-        }
-        forEach(::collect)
-        return result.toList()
-    }
-    val result = LinkedHashSet<Any>()
-    fun collect(node: NTreeSelectOption, parentChecked: Boolean) {
-        val checked = fullyChecked[node.key] == true
-        val report = when (strategy) {
-            NTreeCheckStrategy.All -> checked
-            NTreeCheckStrategy.Parent -> checked && !parentChecked
-            NTreeCheckStrategy.Child -> false
-        }
-        if (report && !node.disabled) result.add(node.key)
-        node.children.forEach { collect(it, checked) }
-    }
-    forEach { collect(it, false) }
-    return result.toList()
-}
-
 /**
  * Select one or multiple keys from a tree, mirroring `<n-tree-select>`.
  * With [checkable] the value is always a `List<Any>` of checked keys.
@@ -223,6 +141,71 @@ private fun List<NTreeSelectOption>.canonicalChecked(
 @Composable
 fun NTreeSelect(
     options: List<NTreeSelectOption>,
+    value: Any? = null,
+    onValueChange: (Any?) -> Unit = {},
+    modifier: Modifier = Modifier,
+    placeholder: String? = null,
+    clearable: Boolean = false,
+    disabled: Boolean = false,
+    size: NSize? = null,
+    multiple: Boolean = false,
+    filterable: Boolean = false,
+    checkable: Boolean = false,
+    cascade: Boolean = true,
+    defaultExpandAll: Boolean = false,
+    defaultExpandedKeys: List<Any> = emptyList(),
+    maxTagCount: Int? = null,
+    showPath: Boolean = false,
+    separator: String = " / ",
+    status: NStatus? = null,
+    loading: Boolean = false,
+    show: Boolean? = null,
+    onUpdateShow: (Boolean) -> Unit = {},
+    checkStrategy: NTreeCheckStrategy = NTreeCheckStrategy.All,
+    onLoad: ((NTreeSelectOption) -> Unit)? = null,
+    loadingKeys: Set<Any> = emptySet(),
+    showLine: Boolean = false,
+    nodeClickBehavior: ((NTreeSelectOption) -> NTreeSelectNodeBehavior)? = null,
+    header: (@Composable () -> Unit)? = null,
+    action: (@Composable () -> Unit)? = null,
+) {
+    NTreeSelect(
+        options = options,
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier,
+        placeholder = placeholder,
+        clearable = clearable,
+        disabled = disabled,
+        size = size,
+        multiple = multiple,
+        filterable = filterable,
+        checkable = checkable,
+        cascade = cascade,
+        defaultExpandAll = defaultExpandAll,
+        defaultExpandedKeys = defaultExpandedKeys,
+        maxTagCount = maxTagCount,
+        showPath = showPath,
+        separator = separator,
+        status = status,
+        loading = loading,
+        show = show,
+        onUpdateShow = onUpdateShow,
+        checkStrategy = checkStrategy,
+        onLoad = onLoad,
+        loadingKeys = loadingKeys,
+        showLine = showLine,
+        nodeClickBehavior = nodeClickBehavior,
+        header = header,
+        action = action,
+        onUpdateIndeterminateKeys = {},
+    )
+}
+
+@Composable
+fun NTreeSelect(
+    options: List<NTreeSelectOption>,
+    onUpdateIndeterminateKeys: (List<Any>) -> Unit,
     value: Any? = null,
     onValueChange: (Any?) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -296,8 +279,21 @@ fun NTreeSelect(
     } else {
         listOfNotNull(value)
     }
-    val effectiveChecked = remember(rawValues, options, cascade) {
-        if (cascade && checkable) options.expandChecked(rawValues.toSet()) else rawValues.toSet()
+    val checking = remember(options, checkable, cascade) {
+        TreeChecking(
+            options, checkable && cascade, NTreeSelectOption::key, NTreeSelectOption::children,
+            isDisabled = { it.disabled || !it.checkbox },
+            isLeaf = NTreeSelectOption::isLeaf,
+        )
+    }
+    val checkedState = remember(checking, rawValues) { checking.resolve(rawValues) }
+    val tagKeys = remember(checking, rawValues, checkStrategy, pathByKey) {
+        val keys = if (checkable && cascade && checkStrategy != NTreeCheckStrategy.All) {
+            checking.resolve(rawValues, checkStrategy).checked
+        } else {
+            checkedState.checked
+        }
+        keys.filter { it in pathByKey }
     }
 
     val filteredOptions = remember(options, query) { options.filterTree(query) }
@@ -326,23 +322,23 @@ fun NTreeSelect(
         onValueChange(if (multiple || checkable) next else next.firstOrNull())
     }
 
-    fun toggleCheck(node: NTreeSelectOption) {
-        if (node.disabled) return
-        val next = effectiveChecked.toMutableSet()
-        if (isVisuallyChecked(node, next, cascade)) {
-            next.remove(node.key)
-            node.descendants().forEach { next.remove(it.key) }
-        } else {
-            next.add(node.key)
-            node.descendants().forEach { next.add(it.key) }
-        }
-        commitChecked(options.canonicalChecked(next, cascade, checkStrategy))
+    fun changeCheck(node: NTreeSelectOption, check: Boolean, reportIndeterminate: Boolean = true) {
+        val next = checking.change(checkedState, node.key, check, checkStrategy)
+        commitChecked(next.checked.toList())
+        if (reportIndeterminate) onUpdateIndeterminateKeys(next.indeterminate.toList())
+    }
+
+    fun toggleCheck(node: NTreeSelectOption, fromSelection: Boolean = false) {
+        if (node.disabled || !node.checkbox) return
+        if (!cascade && checkStrategy == NTreeCheckStrategy.Child && !node.isLeaf) return
+        val check = node.key !in checkedState.checked && (!fromSelection || node.key !in checkedState.indeterminate)
+        changeCheck(node, check)
     }
 
     fun toggleSelect(node: NTreeSelectOption) {
         if (node.disabled) return
         if (checkable) {
-            toggleCheck(node)
+            toggleCheck(node, fromSelection = true)
         } else if (multiple) {
             val next = rawValues.toMutableList()
             if (next.contains(node.key)) next.remove(node.key) else next.add(node.key)
@@ -422,7 +418,7 @@ fun NTreeSelect(
                 }
                 Key.Enter -> {
                     if (expanded) {
-                        rows.getOrNull(activeIndex)?.option?.let(::toggleSelect)
+                        rows.getOrNull(activeIndex)?.option?.let(::handleNodeClick)
                     } else {
                         setShow(true)
                     }
@@ -473,7 +469,7 @@ fun NTreeSelect(
             },
         ) {
             if (multiValue) {
-                if (rawValues.isEmpty() && !filterable) {
+                if (tagKeys.isEmpty() && !filterable) {
                     NText(
                         placeholderText,
                         color = theme.colors.placeholder,
@@ -482,17 +478,15 @@ fun NTreeSelect(
                     )
                 } else {
                     NSelectionTags(
-                        labels = rawValues.map { it to labelOf(it) },
+                        labels = tagKeys.map { it to labelOf(it) },
                         maxTagCount = maxTagCount,
                         size = resolvedSize,
                         disabled = disabled,
                         onRemove = { key ->
-                            val removed = pathByKey[key]?.last()?.descendants()?.map { it.key }.orEmpty()
-                            val next = rawValues.filterNot { it == key || it in removed }
                             if (checkable) {
-                                commitChecked(options.canonicalChecked(next.toSet(), cascade, checkStrategy))
+                                pathByKey[key]?.last()?.let { changeCheck(it, false, reportIndeterminate = false) }
                             } else {
-                                commitChecked(next)
+                                commitChecked(rawValues - key)
                             }
                         },
                         trailing = if (filterable) {
@@ -503,7 +497,7 @@ fun NTreeSelect(
                                         query = it
                                         if (!expanded) setShow(true)
                                     },
-                                    placeholder = if (rawValues.isEmpty()) placeholderText else "",
+                                    placeholder = if (tagKeys.isEmpty()) placeholderText else "",
                                     modifier = Modifier.widthIn(min = 60.dp).width(90.dp),
                                     size = resolvedSize,
                                     enabled = !disabled,
@@ -589,13 +583,11 @@ fun NTreeSelect(
                                 NTreeSelectRow(
                                     row = row,
                                     expanded = row.option.key in expandedKeys,
-                                    selected = rawValues.contains(row.option.key),
-                                    checked = checkable &&
-                                        isVisuallyChecked(row.option, effectiveChecked, cascade),
-                                    indeterminate = checkable && cascade &&
-                                        !isVisuallyChecked(row.option, effectiveChecked, cascade) &&
-                                        hasCheckedDescendant(row.option, effectiveChecked),
-                                    checkable = checkable,
+                                    selected = !checkable && row.option.key in checkedState.checked,
+                                    checked = row.option.key in checkedState.checked,
+                                    indeterminate = row.option.key in checkedState.indeterminate,
+                                    checkable = checkable &&
+                                        (cascade || checkStrategy != NTreeCheckStrategy.Child || row.option.isLeaf),
                                     active = index == activeIndex,
                                     size = resolvedSize,
                                     showLine = showLine,
@@ -696,6 +688,9 @@ private fun NTreeSelectRow(
         }
         if (checkable && node.checkbox) {
             NCheckbox(
+                modifier = if (indeterminate) {
+                    Modifier.semantics { toggleableState = ToggleableState.Indeterminate }
+                } else Modifier,
                 checked = checked,
                 indeterminate = indeterminate,
                 disabled = node.disabled,

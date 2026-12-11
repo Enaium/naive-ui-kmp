@@ -116,22 +116,21 @@ fun PopoverDocs() {
 
         DemoSection(
             title = "Adjust the popover",
-            description = "Popups are clamped inside the window. The trigger below sits at the right edge so the " +
-                "surface is shifted back into view instead of overflowing.",
+            description = "Open the popover at the right edge and toggle automatic flipping to compare placements.",
         ) {
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                NPopover(
-                    trigger = NTrigger.Click,
-                    placement = NPlacement.BottomStart,
-                    width = 320.dp,
-                    content = {
-                        NText(
-                            "The default is to adjust within the existing position. If the existing position is " +
-                                "not satisfied the surface is shifted at the same latitude so it stays visible.",
-                        )
-                    },
-                ) {
-                    NButton { NText("Offset") }
+            var flip by remember { mutableStateOf(true) }
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                NButton(onClick = { flip = !flip }) { NText(if (flip) "Disable flip" else "Enable flip") }
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                    NPopover(
+                        trigger = NTrigger.Click,
+                        placement = NPlacement.Right,
+                        flip = flip,
+                        width = 240.dp,
+                        content = { NText("This popover requests space to the right of the button.") },
+                    ) {
+                        NButton { NText("Offset") }
+                    }
                 }
             }
         }

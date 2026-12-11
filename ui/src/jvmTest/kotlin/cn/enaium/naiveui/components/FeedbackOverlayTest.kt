@@ -2,20 +2,30 @@ package cn.enaium.naiveui.components
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.unit.dp
+import cn.enaium.naiveui.internal.NPlacement
 import cn.enaium.naiveui.internal.NTrigger
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -269,14 +279,14 @@ class FeedbackOverlayTest {
     @Test
     fun popoverOpensAndClosesOnOutsideClick() = runComposeUiTest {
         setNContent {
-            Column {
+            Box(Modifier.fillMaxSize()) {
                 NPopover(
                     trigger = NTrigger.Click,
                     content = { NText("Popover body") },
                 ) {
                     NButton { NText("Show popover") }
                 }
-                NButton { NText("Elsewhere") }
+                NButton(modifier = Modifier.align(Alignment.BottomEnd)) { NText("Elsewhere") }
             }
         }
         onNodeWithText("Popover body").assertDoesNotExist()
@@ -286,6 +296,61 @@ class FeedbackOverlayTest {
 
         onNodeWithText("Elsewhere").performClick()
         waitUntil { onAllNodesWithText("Popover body").fetchSemanticsNodes().isEmpty() }
+    }
+
+    @Test
+    fun focusPopoverOpensFromKeyboardFocusAndClosesOnBlur() = runComposeUiTest {
+        val triggerFocus = FocusRequester()
+        val nextFocus = FocusRequester()
+        val changes = mutableListOf<Boolean>()
+        setNContent {
+            Column {
+                NPopover(
+                    trigger = NTrigger.Focus,
+                    onUpdateShow = { changes.add(it) },
+                    content = { NText("Focus help") },
+                ) {
+                    NButton(modifier = Modifier.focusRequester(triggerFocus)) { NText("Trigger") }
+                }
+                NButton(modifier = Modifier.focusRequester(nextFocus)) { NText("Next") }
+            }
+        }
+        runOnIdle { triggerFocus.requestFocus() }
+        onNodeWithText("Focus help").assertExists()
+        runOnIdle { nextFocus.requestFocus() }
+        onNodeWithText("Focus help").assertDoesNotExist()
+        runOnIdle { assertEquals(listOf(true, false), changes) }
+    }
+
+    @Test
+    fun popoverFlipsAcrossItsAnchorAtEachWindowEdge() = runComposeUiTest {
+        var alignment by mutableStateOf<Alignment>(Alignment.BottomCenter)
+        var placement by mutableStateOf(NPlacement.BottomStart)
+        var flip by mutableStateOf(true)
+        setNContent {
+            Box(Modifier.fillMaxSize().padding(18.dp), contentAlignment = alignment) {
+                NPopover(
+                    show = true,
+                    trigger = NTrigger.Manual,
+                    placement = placement,
+                    flip = flip,
+                    width = 80.dp,
+                    contentPadding = PaddingValues(0.dp),
+                    content = { Box(Modifier.size(80.dp).testTag("bubble")) },
+                ) { Box(Modifier.size(40.dp).testTag("anchor")) }
+            }
+        }
+        fun anchor() = onNodeWithTag("anchor").fetchSemanticsNode().boundsInWindow
+        fun bubble() = onNodeWithTag("bubble").fetchSemanticsNode().boundsInWindow
+        assertTrue(bubble().bottom <= anchor().top)
+        runOnIdle { alignment = Alignment.TopCenter; placement = NPlacement.TopEnd }
+        assertTrue(bubble().top >= anchor().bottom)
+        runOnIdle { alignment = Alignment.CenterEnd; placement = NPlacement.RightStart }
+        assertTrue(bubble().right <= anchor().left)
+        runOnIdle { alignment = Alignment.CenterStart; placement = NPlacement.LeftEnd }
+        assertTrue(bubble().left >= anchor().right)
+        runOnIdle { flip = false }
+        assertTrue(bubble().right <= anchor().left)
     }
 
     @Test
@@ -372,11 +437,11 @@ class FeedbackOverlayTest {
     @Test
     fun tooltipOpensOnClickAndCloses() = runComposeUiTest {
         setNContent {
-            Column {
+            Box(Modifier.fillMaxSize()) {
                 NTooltip(text = "Tooltip text", trigger = NTrigger.Click) {
                     NButton { NText("Hover me") }
                 }
-                NButton { NText("Outside") }
+                NButton(modifier = Modifier.align(Alignment.BottomEnd)) { NText("Outside") }
             }
         }
         onNodeWithText("Tooltip text").assertDoesNotExist()

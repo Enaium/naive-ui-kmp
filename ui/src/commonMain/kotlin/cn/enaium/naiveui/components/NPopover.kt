@@ -1,6 +1,7 @@
 package cn.enaium.naiveui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -19,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -43,6 +45,39 @@ import kotlinx.coroutines.delay
 @Composable
 fun NPopover(
     content: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    trigger: NTrigger = NTrigger.Hover,
+    placement: NPlacement = NPlacement.Top,
+    width: Dp? = null,
+    maxWidth: Dp? = null,
+    triggerWidth: Boolean = false,
+    showArrow: Boolean = true,
+    disabled: Boolean = false,
+    delay: Long = 100,
+    duration: Long = 0,
+    keepAliveOnHover: Boolean = true,
+    show: Boolean? = null,
+    onUpdateShow: ((Boolean) -> Unit)? = null,
+    contentPadding: PaddingValues = PaddingValues(12.dp),
+    scrollable: Boolean = false,
+    maxHeight: Dp? = null,
+    raw: Boolean = false,
+    header: (@Composable () -> Unit)? = null,
+    footer: (@Composable () -> Unit)? = null,
+    children: @Composable () -> Unit,
+) = NPopover(
+    content = content, flip = true, modifier = modifier, trigger = trigger, placement = placement,
+    width = width, maxWidth = maxWidth, triggerWidth = triggerWidth, showArrow = showArrow,
+    disabled = disabled, delay = delay, duration = duration, keepAliveOnHover = keepAliveOnHover,
+    show = show, onUpdateShow = onUpdateShow, contentPadding = contentPadding, scrollable = scrollable,
+    maxHeight = maxHeight, raw = raw, header = header, footer = footer, children = children,
+)
+
+/** [flip] allows the popup to use the opposite side when its requested side runs out of space. */
+@Composable
+fun NPopover(
+    content: @Composable () -> Unit,
+    flip: Boolean,
     modifier: Modifier = Modifier,
     trigger: NTrigger = NTrigger.Hover,
     placement: NPlacement = NPlacement.Top,
@@ -97,9 +132,8 @@ fun NPopover(
     val density = LocalDensity.current
     var anchorWidth by remember { mutableStateOf(0.dp) }
     val triggerModifier = when (trigger) {
-        NTrigger.Click, NTrigger.Focus -> Modifier.nTapTrigger(enabled = !disabled) {
-            requestVisible(!visible)
-        }
+        NTrigger.Click -> Modifier.nTapTrigger(enabled = !disabled) { requestVisible(!visible) }
+        NTrigger.Focus -> Modifier.onFocusChanged { if (!disabled) requestVisible(it.hasFocus) }.focusGroup()
         else -> Modifier
     }
     val resolvedWidth = width ?: if (triggerWidth && anchorWidth > 0.dp) anchorWidth else null
@@ -119,10 +153,11 @@ fun NPopover(
     ) {
         children()
         NPopoverSurface(
-            visible = visible,
+            visible = visible && !disabled,
             onDismiss = { requestVisible(false) },
             placement = placement,
-            focusable = trigger != NTrigger.Hover,
+            flip = flip,
+            focusable = trigger == NTrigger.Click || trigger == NTrigger.Manual,
             dismissOnClickOutside = true,
             padding = if (raw) PaddingValues(0.dp) else contentPadding,
             color = if (raw) Color.Transparent else null,

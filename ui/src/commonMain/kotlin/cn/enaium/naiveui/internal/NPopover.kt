@@ -2,30 +2,30 @@ package cn.enaium.naiveui.internal
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -58,9 +58,31 @@ enum class NPlacement {
 /** How a popover is opened. */
 enum class NTrigger { Hover, Click, Focus, Manual }
 
+private enum class PopupSide { Top, Bottom, Left, Right }
+
+private val NPlacement.side: PopupSide get() = when (this) {
+    NPlacement.Top, NPlacement.TopStart, NPlacement.TopEnd -> PopupSide.Top
+    NPlacement.Bottom, NPlacement.BottomStart, NPlacement.BottomEnd -> PopupSide.Bottom
+    NPlacement.Left, NPlacement.LeftStart, NPlacement.LeftEnd -> PopupSide.Left
+    NPlacement.Right, NPlacement.RightStart, NPlacement.RightEnd -> PopupSide.Right
+}
+
+@Composable
+private fun popupGap(placement: NPlacement): IntOffset {
+    val gap = with(LocalDensity.current) { 6.dp.roundToPx() }
+    return when (placement.side) {
+        PopupSide.Top -> IntOffset(0, -gap)
+        PopupSide.Bottom -> IntOffset(0, gap)
+        PopupSide.Left -> IntOffset(-gap, 0)
+        PopupSide.Right -> IntOffset(gap, 0)
+    }
+}
+
 private class NPopupPositionProvider(
     private val placement: NPlacement,
     private val offset: IntOffset,
+    private val flip: Boolean,
+    private val onPositioned: (PopupSide, Int) -> Unit,
 ) : PopupPositionProvider {
     override fun calculatePosition(
         anchorBounds: IntRect,
@@ -68,72 +90,48 @@ private class NPopupPositionProvider(
         layoutDirection: LayoutDirection,
         popupContentSize: IntSize,
     ): IntOffset {
-        val anchorWidth = anchorBounds.right - anchorBounds.left
-        val anchorHeight = anchorBounds.bottom - anchorBounds.top
-        val popupWidth = popupContentSize.width
-        val popupHeight = popupContentSize.height
+        val requested = placement.side
+        val vertical = requested == PopupSide.Top || requested == PopupSide.Bottom
+        val before = requested == PopupSide.Top || requested == PopupSide.Left
+        val spaceBefore = if (vertical) anchorBounds.top else anchorBounds.left
+        val spaceAfter = if (vertical) windowSize.height - anchorBounds.bottom else windowSize.width - anchorBounds.right
+        val available = if (before) spaceBefore else spaceAfter
+        val opposite = if (before) spaceAfter else spaceBefore
+        val extent = if (vertical) popupContentSize.height else popupContentSize.width
+        val axisOffset = if (vertical) offset.y else offset.x
+        val gap = if (before) -axisOffset else axisOffset
+        val useBefore = if (flip && available < extent + gap && opposite > available) !before else before
+        val side = if (vertical) {
+            if (useBefore) PopupSide.Top else PopupSide.Bottom
+        } else {
+            if (useBefore) PopupSide.Left else PopupSide.Right
+        }
+
+        val width = popupContentSize.width
+        val height = popupContentSize.height
         val rtl = layoutDirection == LayoutDirection.Rtl
-        val start = if (rtl) anchorBounds.right - popupWidth else anchorBounds.left
-        val end = if (rtl) anchorBounds.left else anchorBounds.right - popupWidth
-        val centerX = anchorBounds.left + (anchorWidth - popupWidth) / 2
-        val centerY = anchorBounds.top + (anchorHeight - popupHeight) / 2
-        var x = centerX
-        var y = anchorBounds.bottom
-        when (placement) {
-            NPlacement.Bottom -> {
-                x = centerX
-                y = anchorBounds.bottom
-            }
-            NPlacement.BottomStart -> {
-                x = start
-                y = anchorBounds.bottom
-            }
-            NPlacement.BottomEnd -> {
-                x = end
-                y = anchorBounds.bottom
-            }
-            NPlacement.Top -> {
-                x = centerX
-                y = anchorBounds.top - popupHeight
-            }
-            NPlacement.TopStart -> {
-                x = start
-                y = anchorBounds.top - popupHeight
-            }
-            NPlacement.TopEnd -> {
-                x = end
-                y = anchorBounds.top - popupHeight
-            }
-            NPlacement.Left -> {
-                x = anchorBounds.left - popupWidth
-                y = centerY
-            }
-            NPlacement.LeftStart -> {
-                x = anchorBounds.left - popupWidth
-                y = anchorBounds.top
-            }
-            NPlacement.LeftEnd -> {
-                x = anchorBounds.left - popupWidth
-                y = anchorBounds.bottom - popupHeight
-            }
-            NPlacement.Right -> {
-                x = anchorBounds.right
-                y = centerY
-            }
-            NPlacement.RightStart -> {
-                x = anchorBounds.right
-                y = anchorBounds.top
-            }
-            NPlacement.RightEnd -> {
-                x = anchorBounds.right
-                y = anchorBounds.bottom - popupHeight
+        val x = when (side) {
+            PopupSide.Left -> anchorBounds.left - width - gap
+            PopupSide.Right -> anchorBounds.right + gap
+            else -> offset.x + when (placement) {
+                NPlacement.TopStart, NPlacement.BottomStart -> if (rtl) anchorBounds.right - width else anchorBounds.left
+                NPlacement.TopEnd, NPlacement.BottomEnd -> if (rtl) anchorBounds.left else anchorBounds.right - width
+                else -> anchorBounds.center.x - width / 2
             }
         }
-        x += offset.x
-        y += offset.y
-        val maxX = max(0, windowSize.width - popupWidth)
-        val maxY = max(0, windowSize.height - popupHeight)
-        return IntOffset(x.coerceIn(0, maxX), y.coerceIn(0, maxY))
+        val y = when (side) {
+            PopupSide.Top -> anchorBounds.top - height - gap
+            PopupSide.Bottom -> anchorBounds.bottom + gap
+            else -> offset.y + when (placement) {
+                NPlacement.LeftStart, NPlacement.RightStart -> anchorBounds.top
+                NPlacement.LeftEnd, NPlacement.RightEnd -> anchorBounds.bottom - height
+                else -> anchorBounds.center.y - height / 2
+            }
+        }
+        val left = if (vertical || flip) x.coerceIn(0, max(0, windowSize.width - width)) else x
+        val top = if (!vertical || flip) y.coerceIn(0, max(0, windowSize.height - height)) else y
+        onPositioned(side, if (vertical) anchorBounds.center.x - left else anchorBounds.center.y - top)
+        return IntOffset(left, top)
     }
 }
 
@@ -148,7 +146,30 @@ fun NPopoverSurface(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     placement: NPlacement = NPlacement.Bottom,
-    offset: IntOffset = IntOffset(0, 6),
+    offset: IntOffset = popupGap(placement),
+    focusable: Boolean = true,
+    dismissOnClickOutside: Boolean = true,
+    dismissOnBackPress: Boolean = true,
+    padding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+    color: Color? = null,
+    borderColor: Color? = null,
+    showArrow: Boolean = false,
+    content: @Composable () -> Unit,
+) = NPopoverSurface(
+    visible = visible, onDismiss = onDismiss, modifier = modifier, placement = placement,
+    offset = offset, focusable = focusable, dismissOnClickOutside = dismissOnClickOutside,
+    dismissOnBackPress = dismissOnBackPress, padding = padding, color = color, borderColor = borderColor,
+    showArrow = showArrow, flip = true, content = content,
+)
+
+@Composable
+internal fun NPopoverSurface(
+    visible: Boolean,
+    onDismiss: () -> Unit,
+    flip: Boolean,
+    modifier: Modifier = Modifier,
+    placement: NPlacement = NPlacement.Bottom,
+    offset: IntOffset = popupGap(placement),
     focusable: Boolean = true,
     dismissOnClickOutside: Boolean = true,
     dismissOnBackPress: Boolean = true,
@@ -161,28 +182,35 @@ fun NPopoverSurface(
     if (!visible) return
     val theme = LocalNTheme.current
     val shape = RoundedCornerShape(theme.borderRadius)
+    var arrowSide by remember(placement) { mutableStateOf(placement.side) }
+    var arrowCenter by remember { mutableIntStateOf(0) }
+    val positionProvider = remember(placement, offset, flip, showArrow) {
+        NPopupPositionProvider(placement, offset, flip) { side, center ->
+            if (showArrow) {
+                arrowSide = side
+                arrowCenter = center
+            }
+        }
+    }
     Popup(
-        popupPositionProvider = remember(placement, offset) { NPopupPositionProvider(placement, offset) },
+        popupPositionProvider = positionProvider,
         onDismissRequest = onDismiss,
         properties = PopupProperties(
             focusable = focusable,
             dismissOnBackPress = dismissOnBackPress,
             dismissOnClickOutside = dismissOnClickOutside,
+            clippingEnabled = flip,
         ),
     ) {
         val arrowSpace = 6.dp
         val arrowPadding = if (!showArrow) {
             Modifier
         } else {
-            when (placement) {
-                NPlacement.Bottom, NPlacement.BottomStart, NPlacement.BottomEnd ->
-                    Modifier.padding(top = arrowSpace)
-                NPlacement.Top, NPlacement.TopStart, NPlacement.TopEnd ->
-                    Modifier.padding(bottom = arrowSpace)
-                NPlacement.Left, NPlacement.LeftStart, NPlacement.LeftEnd ->
-                    Modifier.padding(end = arrowSpace)
-                NPlacement.Right, NPlacement.RightStart, NPlacement.RightEnd ->
-                    Modifier.padding(start = arrowSpace)
+            when (arrowSide) {
+                PopupSide.Bottom -> Modifier.padding(top = arrowSpace)
+                PopupSide.Top -> Modifier.padding(bottom = arrowSpace)
+                PopupSide.Left -> Modifier.absolutePadding(right = arrowSpace)
+                PopupSide.Right -> Modifier.absolutePadding(left = arrowSpace)
             }
         }
         Box(modifier) {
@@ -198,61 +226,31 @@ fun NPopoverSurface(
                 content()
             }
             if (showArrow) {
-                val arrowColor = color ?: theme.colors.popover
-                val arrowModifier = when (placement) {
-                    NPlacement.Bottom, NPlacement.BottomStart, NPlacement.BottomEnd ->
-                        Modifier.align(Alignment.TopCenter)
-                    NPlacement.Top, NPlacement.TopStart, NPlacement.TopEnd ->
-                        Modifier.align(Alignment.BottomCenter)
-                    NPlacement.Left, NPlacement.LeftStart, NPlacement.LeftEnd ->
-                        Modifier.align(Alignment.CenterEnd)
-                    NPlacement.Right, NPlacement.RightStart, NPlacement.RightEnd ->
-                        Modifier.align(Alignment.CenterStart)
-                }
-                val arrowWidth = 10.dp
-                val arrowHeight = 8.dp
-                val vertical = placement in setOf(
-                    NPlacement.Bottom, NPlacement.BottomStart, NPlacement.BottomEnd,
-                    NPlacement.Top, NPlacement.TopStart, NPlacement.TopEnd,
-                )
-                Box(
-                    arrowModifier.size(
-                        width = if (vertical) arrowWidth else arrowHeight,
-                        height = if (vertical) arrowHeight else arrowWidth,
-                    ),
-                ) {
-                    Canvas(Modifier.fillMaxSize()) {
-                        val path = Path()
-                        when (placement) {
-                            NPlacement.Bottom, NPlacement.BottomStart, NPlacement.BottomEnd -> {
-                                path.moveTo(size.width / 2f, 0f)
-                                path.lineTo(size.width, size.height)
-                                path.lineTo(0f, size.height)
-                            }
-                            NPlacement.Top, NPlacement.TopStart, NPlacement.TopEnd -> {
-                                path.moveTo(size.width / 2f, size.height)
-                                path.lineTo(size.width, 0f)
-                                path.lineTo(0f, 0f)
-                            }
-                            NPlacement.Left, NPlacement.LeftStart, NPlacement.LeftEnd -> {
-                                path.moveTo(size.width, size.height / 2f)
-                                path.lineTo(0f, 0f)
-                                path.lineTo(0f, size.height)
-                            }
-                            NPlacement.Right, NPlacement.RightStart, NPlacement.RightEnd -> {
-                                path.moveTo(0f, size.height / 2f)
-                                path.lineTo(size.width, 0f)
-                                path.lineTo(size.width, size.height)
-                            }
-                        }
-                        path.close()
-                        drawPath(path, color = arrowColor)
-                        drawPath(
-                            path,
-                            color = borderColor ?: theme.colors.text3.copy(alpha = 0.35f),
-                            style = Stroke(width = 1.dp.toPx()),
-                        )
+                Canvas(Modifier.matchParentSize()) {
+                    val vertical = arrowSide == PopupSide.Top || arrowSide == PopupSide.Bottom
+                    val length = if (vertical) size.width else size.height
+                    val halfWidth = minOf(5.dp.toPx(), length / 2)
+                    val center = arrowCenter.toFloat().coerceIn(halfWidth, length - halfWidth)
+                    val depth = arrowSpace.toPx()
+                    val tip = when (arrowSide) {
+                        PopupSide.Bottom, PopupSide.Right -> 0f
+                        PopupSide.Top -> size.height
+                        PopupSide.Left -> size.width
                     }
+                    val base = if (arrowSide == PopupSide.Bottom || arrowSide == PopupSide.Right) tip + depth else tip - depth
+                    val path = Path().apply {
+                        if (vertical) {
+                            moveTo(center - halfWidth, base)
+                            lineTo(center, tip)
+                            lineTo(center + halfWidth, base)
+                        } else {
+                            moveTo(base, center - halfWidth)
+                            lineTo(tip, center)
+                            lineTo(base, center + halfWidth)
+                        }
+                    }
+                    drawPath(path, color = color ?: theme.colors.popover)
+                    drawPath(path, color = borderColor ?: theme.colors.border, style = Stroke(width = 1.dp.toPx()))
                 }
             }
         }
@@ -296,19 +294,19 @@ fun NPopover(
         }
     }
 
-    Box(
-        modifier
-            .hoverable(interaction, enabled = !disabled)
-            .nTapTrigger(enabled = !disabled) {
-                if (trigger != NTrigger.Manual) visible = !visible
-            },
-    ) {
+    val triggerModifier = when (trigger) {
+        NTrigger.Hover -> Modifier.hoverable(interaction, enabled = !disabled)
+        NTrigger.Focus -> Modifier.onFocusChanged { visible = !disabled && it.hasFocus }.focusGroup()
+        NTrigger.Click -> Modifier.nTapTrigger(enabled = !disabled) { visible = !visible }
+        NTrigger.Manual -> Modifier
+    }
+    Box(modifier.then(triggerModifier)) {
         children()
         NPopoverSurface(
-            visible = visible,
+            visible = visible && !disabled,
             onDismiss = { visible = false },
             placement = placement,
-            focusable = focusable,
+            focusable = focusable && trigger != NTrigger.Focus,
             dismissOnClickOutside = true,
             padding = contentPadding,
             showArrow = showArrow,

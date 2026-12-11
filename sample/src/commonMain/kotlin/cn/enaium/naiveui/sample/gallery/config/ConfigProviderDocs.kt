@@ -147,8 +147,7 @@ fun ConfigProviderDocs() {
 
         DemoSection(
             title = "Inherit theme",
-            description = "A nested provider can inherit the parent theme by passing LocalNTheme.current; " +
-                "passing an explicit theme resets it.",
+            description = "A nested provider inherits the parent theme by default. Choose an explicit light theme to switch the preview.",
         ) {
             var inherit by remember { mutableStateOf(true) }
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -167,18 +166,22 @@ fun ConfigProviderDocs() {
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         NText("Parent provider is dark.", color = parentTheme.colors.text2)
-                        NConfigProvider(theme = if (inherit) parentTheme else NTheme.Light) {
+                        val preview: @Composable () -> Unit = {
                             val nested = LocalNTheme.current
-                            NText(
-                                if (nested.isDark) "Nested provider is dark" else "Nested provider is light",
-                                color = nested.colors.text1,
-                                strong = true,
-                            )
-                            NTag(
-                                text = if (inherit) "Inherited from parent" else "Explicit light theme",
-                                type = NStatus.Primary,
-                            )
+                            Column(Modifier.fillMaxWidth().background(nested.colors.body).padding(8.dp)) {
+                                NText(
+                                    if (nested.isDark) "Nested provider is dark" else "Nested provider is light",
+                                    color = nested.colors.text1,
+                                    strong = true,
+                                )
+                                NTag(
+                                    text = if (inherit) "Inherited from parent" else "Explicit light theme",
+                                    type = NStatus.Primary,
+                                )
+                            }
                         }
+                        if (inherit) NConfigProvider(content = preview)
+                        else NConfigProvider(theme = NTheme.Light, content = preview)
                     }
                 }
             }

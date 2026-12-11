@@ -14,6 +14,9 @@ import androidx.compose.ui.Modifier
 /** Theme provided to every naive-ui KMP component. */
 val LocalNTheme = staticCompositionLocalOf { NTheme.Light }
 
+private val LocalBaseTheme = staticCompositionLocalOf<NTheme?> { null }
+private val LocalThemeOverrides = staticCompositionLocalOf<NThemeOverrides?> { null }
+
 /** Locale provided to every naive-ui KMP component. */
 val LocalNLocale = staticCompositionLocalOf { NLocale.English }
 
@@ -30,6 +33,8 @@ fun nSize(size: NSize? = null): NSize =
 
 /**
  * Configures theme, locale, component size and text direction for a subtree.
+ * Omitted settings inherit from the nearest provider. Explicitly passing
+ * `themeOverrides = null` clears inherited overrides for this subtree.
  *
  * Mirrors `<n-config-provider>` from naive-ui. Compose has no DOM wrapper, so
  * `abstract`, `tag` and `preflight-style-disabled` are accepted for API parity
@@ -37,23 +42,23 @@ fun nSize(size: NSize? = null): NSize =
  */
 @Composable
 fun NConfigProvider(
-    theme: NTheme = NTheme.Light,
-    themeOverrides: NThemeOverrides? = null,
-    locale: NLocale = NLocale.English,
-    size: NSize? = null,
-    rtl: Boolean = false,
+    theme: NTheme = LocalBaseTheme.current ?: LocalNTheme.current,
+    themeOverrides: NThemeOverrides? = LocalThemeOverrides.current,
+    locale: NLocale = LocalNLocale.current,
+    size: NSize? = LocalNComponentSize.current,
+    rtl: Boolean = LocalNRtl.current,
     abstract: Boolean = false,
     inlineThemeDisabled: Boolean = false,
     preflightStyleDisabled: Boolean = false,
     tag: String = "div",
     content: @Composable () -> Unit,
 ) {
-    // Accepted for parity with the Vue component; Compose does not render a
-    // host element for these options.
-    @Suppress("UNUSED_VARIABLE")
-    val parity = listOf(abstract, inlineThemeDisabled, preflightStyleDisabled, tag)
-    val mergedTheme = remember(theme, themeOverrides) { theme.withOverrides(themeOverrides) }
+    val parentOverrides = LocalThemeOverrides.current
+    val overrides = remember(themeOverrides, parentOverrides) { themeOverrides?.over(parentOverrides) }
+    val mergedTheme = remember(theme, overrides) { theme.withOverrides(overrides) }
     CompositionLocalProvider(
+        LocalBaseTheme provides theme,
+        LocalThemeOverrides provides overrides,
         LocalNTheme provides mergedTheme,
         LocalNLocale provides locale,
         LocalNComponentSize provides size,

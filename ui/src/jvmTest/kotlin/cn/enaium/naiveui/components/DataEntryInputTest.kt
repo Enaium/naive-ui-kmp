@@ -3,9 +3,15 @@ package cn.enaium.naiveui.components
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -13,12 +19,12 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.runComposeUiTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -138,13 +144,248 @@ class DataEntryInputTest {
     }
 
     @Test
-    fun inputNumberAppliesPrecision() = runComposeUiTest {
-        var value by mutableStateOf<Double?>(0.0)
+    fun inputNumberPrecisionDefersRoundingUntilEnterEvenWithArrowsDisabled() = runComposeUiTest {
+        var value by mutableStateOf<Double?>(-0.125)
+        var precision by mutableStateOf(2)
+        val updates = mutableListOf<Double?>()
         setNContent {
-            NInputNumber(value = value, onValueChange = { value = it }, precision = 2)
+            NInputNumber(
+                value = value,
+                onValueChange = {
+                    updates += it
+                    value = it
+                },
+                precision = precision,
+                keyboardEnabled = false,
+            )
         }
-        onNode(hasSetTextAction()).performTextReplacement("1.23456")
-        runOnIdle { assertEquals(1.23, assertNotNull(value), 1e-9) }
+        val field = onNode(hasSetTextAction())
+        field.assertTextEquals("-0.125")
+        field.performClick()
+        field.performTextReplacement("-0.375")
+        field.performKeyInput { pressKey(Key.DirectionUp) }
+        field.assertTextEquals("-0.375")
+        runOnIdle { assertTrue(updates.isEmpty()) }
+        field.performKeyInput { pressKey(Key.Enter) }
+        field.assertTextEquals("-0.38")
+        field.assertIsNotFocused()
+        field.performClick()
+        field.performTextReplacement("2.675")
+        field.performKeyInput { pressKey(Key.Enter) }
+        runOnIdle {
+            assertEquals(listOf<Double?>(-0.38, 2.67), updates)
+            precision = 20
+            value = 0.1
+        }
+        field.assertTextEquals("0.10000000000000000555")
+    }
+
+    @Test
+    fun inputNumberKeepsUnfinishedDraftsAndEmitsEmptyOnce() = runComposeUiTest {
+        var value by mutableStateOf<Double?>(3.0)
+        val updates = mutableListOf<Double?>()
+        setNContent {
+            NInputNumber(value = value, onValueChange = { updates += it; value = it })
+        }
+        val field = onNode(hasSetTextAction())
+        field.performClick()
+        for (draft in listOf("-", "-0", "-.", "-2.", "-2.00")) {
+            field.performTextReplacement(draft)
+            field.assertTextEquals(draft)
+        }
+        runOnIdle { assertTrue(updates.isEmpty()) }
+        field.performTextReplacement("-.2")
+        field.assertTextEquals("-0.2")
+        field.performTextReplacement("")
+        field.performKeyInput { pressKey(Key.Enter) }
+        runOnIdle { assertEquals(listOf(-0.2, null), updates) }
+    }
+
+    @Test
+    fun inputNumberInvalidEnterKeepsDraftAndBlurRestoresControlledValue() = runComposeUiTest {
+        var value by mutableStateOf<Double?>(4.0)
+        val updates = mutableListOf<Double?>()
+        lateinit var focus: FocusManager
+        setNContent {
+            focus = LocalFocusManager.current
+            NInputNumber(value = value, onValueChange = { updates += it }, updateValueOnInput = false)
+        }
+        val field = onNode(hasSetTextAction())
+        field.performClick()
+        field.performTextReplacement("abc")
+        field.performKeyInput { pressKey(Key.Enter) }
+        field.assertIsFocused()
+        field.assertTextEquals("abc")
+        runOnIdle { focus.clearFocus() }
+        field.assertTextEquals("4")
+        runOnIdle { assertTrue(updates.isEmpty()) }
+        field.performClick()
+        field.performTextReplacement("7")
+        runOnIdle { value = 8.0 }
+        field.assertTextEquals("8")
+        field.performTextReplacement("9")
+        field.performKeyInput { pressKey(Key.Enter) }
+        field.assertTextEquals("8")
+        runOnIdle { assertEquals(listOf<Double?>(9.0), updates) }
+    }
+
+    @Test
+    fun inputNumberOutOfBoundsDraftClampsOnBlurOnly() = runComposeUiTest {
+        var value by mutableStateOf<Double?>(35.0)
+        val updates = mutableListOf<Double?>()
+        lateinit var focus: FocusManager
+        setNContent {
+            focus = LocalFocusManager.current
+            NInputNumber(value = value, onValueChange = { updates += it; value = it }, min = 20.0, max = 50.0)
+        }
+        val field = onNode(hasSetTextAction())
+        field.performClick()
+        field.performTextReplacement("1")
+        field.assertTextEquals("1")
+        runOnIdle {
+            assertTrue(updates.isEmpty())
+            focus.clearFocus()
+        }
+        field.assertTextEquals("20")
+        runOnIdle { assertEquals(listOf<Double?>(20.0), updates) }
+    }
+
+    @Test
+    fun inputNumberCustomFormatDefersTypingAndParserDistinguishesInvalidFromEmpty() = runComposeUiTest {
+        var value by mutableStateOf<Double?>(2.0)
+        var useParser by mutableStateOf(false)
+        val updates = mutableListOf<Double?>()
+        lateinit var focus: FocusManager
+        setNContent {
+            focus = LocalFocusManager.current
+            NInputNumber(
+                value = value,
+                onValueChange = { updates += it; value = it },
+                format = { if (it == null) "" else "${it.toInt()} kg" },
+                parse = if (useParser) { text ->
+                    if (text.isBlank()) null else text.removeSuffix(" kg").toDoubleOrNull() ?: Double.NaN
+                } else null,
+            )
+        }
+        val field = onNode(hasSetTextAction())
+        field.performClick()
+        field.performTextReplacement("5")
+        runOnIdle { assertTrue(updates.isEmpty()) }
+        field.performKeyInput { pressKey(Key.Enter) }
+        field.assertTextEquals("5 kg")
+        runOnIdle { useParser = true }
+        field.performClick()
+        field.performTextReplacement("oops")
+        runOnIdle { focus.clearFocus() }
+        field.assertTextEquals("5 kg")
+        field.performClick()
+        field.performTextReplacement("")
+        field.performKeyInput { pressKey(Key.Enter) }
+        runOnIdle { assertEquals(listOf(5.0, null), updates) }
+    }
+
+    @Test
+    fun inputNumberButtonsUseWholeDecimalStepsAndRejectOvershoot() = runComposeUiTest {
+        var value by mutableStateOf<Double?>(0.2)
+        val updates = mutableListOf<Double?>()
+        setNContent {
+            NInputNumber(value = value, onValueChange = { updates += it; value = it }, step = -0.1, max = 0.55)
+        }
+        val buttons = onAllNodes(hasClickAction() and !hasSetTextAction())
+        val add = buttons[1]
+        repeat(3) { add.performClick() }
+        add.assertIsNotEnabled()
+        val field = onNode(hasSetTextAction())
+        field.assertTextEquals("0.5")
+        field.performKeyInput { pressKey(Key.DirectionUp) }
+        buttons[0].performClick()
+        runOnIdle { assertEquals(listOf<Double?>(0.3, 0.4, 0.5, 0.4), updates) }
+    }
+
+    @Test
+    fun inputNumberStepsFromEmptyAtBoundAndChecksValidatorBeforeStepping() = runComposeUiTest {
+        var value by mutableStateOf<Double?>(null)
+        var validate by mutableStateOf(true)
+        val updates = mutableListOf<Double?>()
+        setNContent {
+            NInputNumber(
+                value = value, onValueChange = { updates += it; value = it }, min = 3.0, step = 0.0,
+                validator = if (validate) { next -> next != 5.0 } else null,
+            )
+        }
+        val buttons = onAllNodes(hasClickAction() and !hasSetTextAction())
+        buttons[0].assertIsNotEnabled()
+        buttons[1].assertIsNotEnabled()
+        runOnIdle { validate = false }
+        buttons[0].performClick()
+        buttons[0].assertIsNotEnabled()
+        buttons[1].performClick()
+        runOnIdle { validate = true }
+        buttons[1].assertIsNotEnabled()
+        onNode(hasSetTextAction()).performKeyInput { pressKey(Key.DirectionUp) }
+        runOnIdle { assertEquals(listOf<Double?>(3.0, 4.0), updates) }
+    }
+
+    @Test
+    fun inputNumberHeldStepRepeatsUntilBound() = runComposeUiTest {
+        var value by mutableStateOf<Double?>(0.0)
+        val updates = mutableListOf<Double?>()
+        setNContent {
+            NInputNumber(value = value, onValueChange = { updates += it; value = it }, max = 2.0)
+        }
+        val add = onAllNodes(hasClickAction() and !hasSetTextAction())[1]
+        mainClock.autoAdvance = false
+        add.performTouchInput { down(center) }
+        mainClock.advanceTimeBy(500)
+        runOnIdle { assertTrue(updates.isEmpty()) }
+        mainClock.advanceTimeBy(1000)
+        runOnIdle { assertEquals(listOf<Double?>(1.0, 2.0), updates) }
+        add.performTouchInput { up() }
+        mainClock.advanceTimeBy(200)
+        runOnIdle { assertEquals(listOf<Double?>(1.0, 2.0), updates) }
+    }
+
+    @Test
+    fun inputNumberArrowCommitsDeferredDraftBeforeTakingStep() = runComposeUiTest {
+        var value by mutableStateOf<Double?>(2.0)
+        val updates = mutableListOf<Double?>()
+        setNContent {
+            NInputNumber(value = value, onValueChange = { updates += it; value = it }, updateValueOnInput = false)
+        }
+        val field = onNode(hasSetTextAction())
+        field.performClick()
+        field.performTextReplacement("4e1")
+        field.performKeyInput { pressKey(Key.DirectionUp) }
+        field.assertTextEquals("41")
+        runOnIdle { assertEquals(listOf<Double?>(40.0, 41.0), updates) }
+    }
+
+    @Test
+    fun inputNumberShowsDefaultPlaceholderAndSeedsZeroOnFirstArrow() = runComposeUiTest {
+        var value by mutableStateOf<Int?>(null)
+        setNContent { NInputNumber(value = value, onValueChange = { value = it }, step = 2) }
+        onNodeWithText("Please Input").assertExists()
+        val field = onNode(hasSetTextAction())
+        field.performClick()
+        field.performKeyInput { pressKey(Key.DirectionDown) }
+        field.assertTextEquals("0")
+        field.performKeyInput { pressKey(Key.DirectionDown) }
+        field.assertTextEquals("-2")
+    }
+
+    @Test
+    fun inputNumberInheritsDisabledWithExplicitOverride() = runComposeUiTest {
+        var value by mutableStateOf<Int?>(3)
+        setNContent {
+            NForm(model = emptyMap(), disabled = true) {
+                NInputNumber(value = value, onValueChange = { value = it })
+                NInputNumber(value = value, onValueChange = { value = it }, disabled = false)
+            }
+        }
+        val field = onNode(hasSetTextAction())
+        field.performClick()
+        field.performKeyInput { pressKey(Key.DirectionUp) }
+        runOnIdle { assertEquals(4, value) }
     }
 
     @Test

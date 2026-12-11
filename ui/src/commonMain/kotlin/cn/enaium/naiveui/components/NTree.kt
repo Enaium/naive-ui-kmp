@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.triStateToggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
@@ -33,6 +34,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -134,6 +137,91 @@ fun NTree(
     renderSuffix: (@Composable (NTreeOption, Boolean, Boolean) -> Unit)? = null,
     renderSwitcherIcon: (@Composable (NTreeOption, Boolean, Boolean) -> Unit)? = null,
 ) {
+    NTree(
+        data = data,
+        modifier = modifier,
+        height = height,
+        selectedKeys = selectedKeys,
+        defaultSelectedKeys = defaultSelectedKeys,
+        expandedKeys = expandedKeys,
+        defaultExpandedKeys = defaultExpandedKeys,
+        checkedKeys = checkedKeys,
+        defaultCheckedKeys = defaultCheckedKeys,
+        pattern = pattern,
+        filter = filter,
+        showIrrelevantNodes = showIrrelevantNodes,
+        onUpdateSelectedKeys = onUpdateSelectedKeys,
+        onUpdateExpandedKeys = onUpdateExpandedKeys,
+        onUpdateCheckedKeys = onUpdateCheckedKeys,
+        onNodeClick = onNodeClick,
+        overrideClickBehavior = overrideClickBehavior,
+        selectable = selectable,
+        checkable = checkable,
+        cascade = cascade,
+        multiple = multiple,
+        checkboxPlacement = checkboxPlacement,
+        blockLine = blockLine,
+        showLine = showLine,
+        indent = indent,
+        expandOnClick = expandOnClick,
+        defaultExpandAll = defaultExpandAll,
+        virtualScroll = virtualScroll,
+        virtualScrollState = virtualScrollState,
+        draggable = draggable,
+        disabled = disabled,
+        onLoad = onLoad,
+        onDrop = onDrop,
+        renderPrefix = renderPrefix,
+        renderLabel = renderLabel,
+        renderSuffix = renderSuffix,
+        renderSwitcherIcon = renderSwitcherIcon,
+        checkStrategy = NTreeCheckStrategy.All,
+    )
+}
+
+@Composable
+fun NTree(
+    data: List<NTreeOption>,
+    checkStrategy: NTreeCheckStrategy = NTreeCheckStrategy.All,
+    indeterminateKeys: List<String>? = null,
+    onUpdateIndeterminateKeys: ((List<String>) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+    height: Dp? = null,
+    selectedKeys: List<String>? = null,
+    defaultSelectedKeys: List<String> = emptyList(),
+    expandedKeys: List<String>? = null,
+    defaultExpandedKeys: List<String> = emptyList(),
+    checkedKeys: List<String>? = null,
+    defaultCheckedKeys: List<String> = emptyList(),
+    pattern: String = "",
+    filter: ((String, NTreeOption) -> Boolean)? = null,
+    showIrrelevantNodes: Boolean = true,
+    onUpdateSelectedKeys: ((List<String>) -> Unit)? = null,
+    onUpdateExpandedKeys: ((List<String>) -> Unit)? = null,
+    onUpdateCheckedKeys: ((List<String>) -> Unit)? = null,
+    onNodeClick: ((NTreeOption) -> Unit)? = null,
+    overrideClickBehavior: ((NTreeOption) -> NTreeClickBehavior)? = null,
+    selectable: Boolean = true,
+    checkable: Boolean = false,
+    cascade: Boolean = false,
+    multiple: Boolean = false,
+    checkboxPlacement: NTreeCheckboxPlacement = NTreeCheckboxPlacement.Left,
+    blockLine: Boolean = false,
+    showLine: Boolean = false,
+    indent: Dp = 24.dp,
+    expandOnClick: Boolean = false,
+    defaultExpandAll: Boolean = false,
+    virtualScroll: Boolean = false,
+    virtualScrollState: LazyListState? = null,
+    draggable: Boolean = false,
+    disabled: Boolean = false,
+    onLoad: (suspend (NTreeOption) -> List<NTreeOption>?)? = null,
+    onDrop: ((NTreeDropInfo) -> Unit)? = null,
+    renderPrefix: (@Composable (NTreeOption, Boolean, Boolean) -> Unit)? = null,
+    renderLabel: (@Composable (NTreeOption, Boolean, Boolean) -> Unit)? = null,
+    renderSuffix: (@Composable (NTreeOption, Boolean, Boolean) -> Unit)? = null,
+    renderSwitcherIcon: (@Composable (NTreeOption, Boolean, Boolean) -> Unit)? = null,
+) {
     val scope = rememberCoroutineScope()
     val theme = LocalNTheme.current
     val density = LocalDensity.current
@@ -149,12 +237,21 @@ fun NTree(
             if (defaultExpandAll) collectExpandableKeys(data).toSet() else defaultExpandedKeys.toSet(),
         )
     }
-    var internalChecked by remember(data) { mutableStateOf(defaultCheckedKeys) }
+    var internalChecked by remember { mutableStateOf(defaultCheckedKeys) }
 
     val mergedSelected = selectedKeys ?: internalSelected
     val mergedExpanded = expandedKeys?.toSet() ?: internalExpanded
     val mergedChecked = checkedKeys ?: internalChecked
-    val checkedSet = mergedChecked.toSet()
+    val checking = remember(data, loadedChildren.size, cascade) {
+        TreeChecking(
+            data, cascade, NTreeOption::key,
+            childrenOf = { loadedChildren[it.key] ?: it.children.orEmpty() },
+            isDisabled = { it.disabled || it.checkboxDisabled },
+            isLeaf = { it.isLeaf ?: (it.key !in loadedChildren && it.children == null) },
+        )
+    }
+    val checkedState = remember(checking, mergedChecked) { checking.resolve(mergedChecked) }
+    val displayedIndeterminate = indeterminateKeys?.toSet() ?: checkedState.indeterminate
     val selectedSet = mergedSelected.toSet()
 
     fun updateSelected(keys: List<String>) {
@@ -168,21 +265,19 @@ fun NTree(
     }
 
     fun updateChecked(keys: List<String>) {
-        if (checkedKeys == null) internalChecked = keys
+        internalChecked = keys
         onUpdateCheckedKeys?.invoke(keys)
     }
 
     val childMap = HashMap<String, List<NTreeOption>>()
-    val parentMap = HashMap<String, String?>()
-    fun collect(nodes: List<NTreeOption>, parent: String?) {
+    fun collect(nodes: List<NTreeOption>) {
         nodes.forEach { node ->
-            parentMap[node.key] = parent
             val children = loadedChildren[node.key] ?: node.children.orEmpty()
             childMap[node.key] = children
-            collect(children, node.key)
+            collect(children)
         }
     }
-    collect(data, null)
+    collect(data)
 
     val filterActive = pattern.isNotEmpty()
     val matchedKeys = HashSet<String>()
@@ -232,27 +327,9 @@ fun NTree(
 
     fun toggleCheck(option: NTreeOption) {
         if (disabled || option.disabled) return
-        val target = option.key !in checkedSet
-        val next = checkedSet.toMutableSet()
-        if (cascade) {
-            val subtree = subtreeKeys(option)
-            if (target) next.addAll(subtree) else subtree.forEach { next.remove(it) }
-            var parent = parentMap[option.key]
-            while (parent != null) {
-                val siblings = childMap[parent].orEmpty()
-                if (siblings.isNotEmpty() && siblings.all { it.key in next }) {
-                    next.add(parent)
-                } else {
-                    next.remove(parent)
-                }
-                parent = parentMap[parent]
-            }
-        } else if (target) {
-            next.add(option.key)
-        } else {
-            next.remove(option.key)
-        }
-        updateChecked(next.toList())
+        val next = checking.change(checkedState, option.key, option.key !in checkedState.checked, checkStrategy)
+        updateChecked(next.checked.toList())
+        onUpdateIndeterminateKeys?.invoke(next.indeterminate.toList())
     }
 
     fun toggleExpand(option: NTreeOption) {
@@ -284,24 +361,7 @@ fun NTree(
         updateExpanded(current + option.key)
     }
 
-    val indeterminateKeys = if (checkable && cascade) {
-        val result = HashSet<String>()
-        fun visit(node: NTreeOption): Boolean {
-            val children = childMap[node.key].orEmpty()
-            var anyChecked = false
-            children.forEach { child ->
-                val childChecked = child.key in checkedSet
-                val descendantChecked = visit(child)
-                if (childChecked || descendantChecked) anyChecked = true
-            }
-            if (anyChecked && node.key !in checkedSet) result.add(node.key)
-            return anyChecked
-        }
-        data.forEach { visit(it) }
-        result
-    } else {
-        emptySet()
-    }
+
 
     fun flatten(
         nodes: List<NTreeOption>,
@@ -415,15 +475,15 @@ fun NTree(
                 expanded = row.expanded,
                 loading = loadingKeys.containsKey(option.key),
                 selected = option.key in selectedSet,
-                checked = option.key in checkedSet,
-                indeterminate = option.key in indeterminateKeys,
+                checked = option.key in checkedState.checked,
+                indeterminate = option.key in displayedIndeterminate,
                 highlight = option.key in matchedKeys,
                 nodeDisabled = nodeDisabled,
                 checkboxDisabled = option.checkboxDisabled,
                 blockLine = blockLine,
                 showLine = showLine,
                 indent = indent,
-                checkable = checkable,
+                checkable = checkable && (cascade || checkStrategy != NTreeCheckStrategy.Child || row.isLeaf),
                 checkboxPlacement = checkboxPlacement,
                 onToggleExpand = { toggleExpand(option) },
                 onToggleCheck = { toggleCheck(option) },
@@ -465,6 +525,115 @@ fun NTree(
                 }
             }
         }
+    }
+}
+
+internal data class TreeCheckState<K>(val checked: Set<K>, val indeterminate: Set<K> = emptySet())
+
+/** Resolve full checkbox state from compact values before applying a new check or uncheck. */
+internal class TreeChecking<N : Any, K : Any>(
+    roots: List<N>,
+    private val cascade: Boolean,
+    private val keyOf: (N) -> K,
+    private val childrenOf: (N) -> List<N>,
+    private val isDisabled: (N) -> Boolean,
+    private val isLeaf: (N) -> Boolean,
+) {
+    private val byKey = HashMap<K, N>()
+    private val parentOf = HashMap<K, N>()
+    private val levels = mutableListOf<MutableList<N>>()
+
+    init {
+        fun visit(node: N, parent: N?, level: Int) {
+            val key = keyOf(node)
+            byKey[key] = node
+            if (parent != null) parentOf[key] = parent
+            if (isLeaf(node)) return
+            if (levels.size == level) levels.add(mutableListOf())
+            levels[level].add(node)
+            childrenOf(node).forEach { visit(it, node, level + 1) }
+        }
+        if (cascade) roots.forEach { visit(it, null, 0) }
+    }
+
+    private fun visitEnabled(node: N, action: (K) -> Unit) {
+        if (isDisabled(node)) return
+        action(keyOf(node))
+        childrenOf(node).forEach { visitEnabled(it, action) }
+    }
+
+    fun resolve(keys: List<K>, strategy: NTreeCheckStrategy = NTreeCheckStrategy.All): TreeCheckState<K> {
+        if (keys.isEmpty()) return TreeCheckState(emptySet())
+        val checked = keys.toMutableSet()
+        if (cascade) {
+            // Seed with every supplied key, including disabled keys and keys absent from the tree.
+            // Each enabled descendant needs visiting only once, even for an already expanded value.
+            val visited = HashSet<K>()
+            fun extend(node: N) {
+                if (isDisabled(node) || !visited.add(keyOf(node))) return
+                checked.add(keyOf(node))
+                childrenOf(node).forEach(::extend)
+            }
+            keys.forEach { key -> byKey[key]?.let(::extend) }
+        }
+        return resolveParents(checked, strategy)
+    }
+
+    fun change(current: TreeCheckState<K>, key: K, check: Boolean, strategy: NTreeCheckStrategy): TreeCheckState<K> {
+        val checked = current.checked.toMutableSet()
+        if (check) checked.add(key) else checked.remove(key)
+        val node = byKey[key]
+        if (node != null) {
+            if (check) {
+                visitEnabled(node) { checked.add(it) }
+            } else {
+                visitEnabled(node) { checked.remove(it) }
+                var ancestor = parentOf[key]
+                while (ancestor != null && !isDisabled(ancestor)) {
+                    val ancestorKey = keyOf(ancestor)
+                    checked.remove(ancestorKey)
+                    ancestor = parentOf[ancestorKey]
+                }
+            }
+        }
+        return resolveParents(checked, strategy)
+    }
+
+    private fun resolveParents(checked: MutableSet<K>, strategy: NTreeCheckStrategy): TreeCheckState<K> {
+        if (!cascade) return TreeCheckState(checked)
+        val partial = linkedSetOf<K>()
+        for (level in levels.indices.reversed()) {
+            for (node in levels[level]) {
+                val children = childrenOf(node)
+                val key = keyOf(node)
+                if (strategy == NTreeCheckStrategy.Child) {
+                    for (child in children) {
+                        if (!isDisabled(child) && !isLeaf(child)) checked.remove(keyOf(child))
+                    }
+                }
+                if (isDisabled(node)) continue
+                var any = false
+                var all = true
+                for (child in children) {
+                    if (isDisabled(child)) continue
+                    val childKey = keyOf(child)
+                    if (childKey in checked) any = true else {
+                        all = false
+                        if (childKey in partial) any = true
+                    }
+                }
+                if (any && all) {
+                    checked.add(key)
+                    if (strategy == NTreeCheckStrategy.Parent) {
+                        for (child in children) if (!isDisabled(child)) checked.remove(keyOf(child))
+                    }
+                } else if (any) {
+                    partial.add(key)
+                }
+                if (level == 0 && strategy == NTreeCheckStrategy.Child) checked.remove(key)
+            }
+        }
+        return TreeCheckState(checked, partial)
     }
 }
 
@@ -723,7 +892,14 @@ private fun NTreeCheckbox(
             .background(if (active) theme.colors.primary else Color.Transparent)
             .nBorder(borderColor, 1.dp, 2.dp)
             .hoverable(interaction)
-            .nClickable(interaction, enabled = !disabled, onClick = onCheckedChange),
+            .triStateToggleable(
+                state = if (indeterminate) ToggleableState.Indeterminate else ToggleableState(checked),
+                interactionSource = interaction,
+                indication = null,
+                enabled = !disabled,
+                role = Role.Checkbox,
+                onClick = onCheckedChange,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         when {

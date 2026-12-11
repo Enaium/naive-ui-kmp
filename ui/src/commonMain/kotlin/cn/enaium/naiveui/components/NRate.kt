@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -18,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -30,7 +32,14 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import cn.enaium.naiveui.theme.LocalNTheme
@@ -38,6 +47,7 @@ import cn.enaium.naiveui.theme.NSize
 import cn.enaium.naiveui.theme.nSize
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private fun NSize.rateStar(): Dp = when (this) {
@@ -88,6 +98,7 @@ fun NRate(
 ) {
     NRateCore(
         value = value.toFloat(),
+        valueStep = 1f,
         onValueChange = { onValueChange(it.toInt()) },
         modifier = modifier,
         count = count,
@@ -123,6 +134,7 @@ fun NRatePrecise(
 ) {
     NRateCore(
         value = value,
+        valueStep = if (allowHalf) 0.5f else 1f,
         onValueChange = onValueChange,
         modifier = modifier,
         count = count,
@@ -140,6 +152,7 @@ fun NRatePrecise(
 @Composable
 private fun NRateCore(
     value: Float,
+    valueStep: Float,
     onValueChange: (Float) -> Unit,
     modifier: Modifier,
     count: Int,
@@ -157,7 +170,6 @@ private fun NRateCore(
     val star = nSize(size).rateStar()
     val gap = 6.dp
     val starPx = with(androidx.compose.ui.platform.LocalDensity.current) { star.toPx() }
-    val gapPx = with(androidx.compose.ui.platform.LocalDensity.current) { gap.toPx() }
 
     val interactive = !readonly && !disabled
     val activeColor = color ?: Color(0xFFFFCC33)
@@ -169,85 +181,61 @@ private fun NRateCore(
     val latestOnValueChange by rememberUpdatedState(onValueChange)
     val latestOnHoverValueChange by rememberUpdatedState(onHoverValueChange)
 
-    fun valueAt(x: Float): Float {
-        if (count <= 0) return 0f
-        val cell = starPx + gapPx
-        val index = (x / cell).toInt().coerceIn(0, count - 1)
-        val within = x - index * cell
-        val base = index + 1f
-        return if (allowHalf && within < starPx / 2f) (base - 0.5f).coerceAtLeast(0.5f) else base
+    var cleared by remember { mutableStateOf(false) }
+    fun updateHover(next: Float?) {
+        if (next != hoverValue) {
+            hoverValue = next
+            latestOnHoverValueChange?.invoke(next)
+        }
     }
-
-    fun commit(next: Float) {
-        val clamped = next.coerceIn(0f, count.toFloat())
-        latestOnValueChange(clamped)
+    LaunchedEffect(interactive) {
+        if (!interactive) updateHover(null)
+    }
+    val maximum = count.coerceAtLeast(0).toFloat()
+    fun adjust(target: Float): Boolean {
+        val next = (target.coerceIn(0f, maximum) / valueStep).roundToInt() * valueStep
+        if (next == latestValue) return false
+        latestOnValueChange(next)
+        return true
     }
 
     Row(
         modifier
+            .semantics {
+                progressBarRangeInfo = ProgressBarRangeInfo(
+                    value.coerceIn(0f, maximum), 0f..maximum,
+                    steps = ((maximum / valueStep).toInt() - 1).coerceAtLeast(0),
+                )
+                if (disabled) disabled()
+                if (interactive) setProgress { adjust(it) }
+            }
             .then(
                 if (interactive) {
                     Modifier
-                        .pointerInput(interactive, count, allowHalf, starPx, gapPx, clearable) {
-                            detectTapGestures { position ->
-                                val next = valueAt(position.x)
-                                if (clearable && next == latestValue) {
-                                    commit(0f)
-                                } else {
-                                    commit(next)
-                                }
-                            }
-                        }
-                        .pointerInput(interactive, count, allowHalf, starPx, gapPx) {
+                        .pointerInput(Unit) {
                             awaitPointerEventScope {
                                 while (true) {
-                                    val event = awaitPointerEvent()
-                                    if (event.type == PointerEventType.Exit) {
-                                        if (hoverValue != null) {
-                                            hoverValue = null
-                                            latestOnHoverValueChange?.invoke(null)
-                                        }
-                                    } else {
-                                        val position = event.changes.firstOrNull()?.position
-                                        val next = position?.let { valueAt(it.x) }
-                                        if (next != hoverValue) {
-                                            hoverValue = next
-                                            latestOnHoverValueChange?.invoke(next)
-                                        }
-                                    }
+                                    if (awaitPointerEvent().type == PointerEventType.Exit) updateHover(null)
                                 }
                             }
                         }
-                } else {
-                    Modifier
-                },
-            )
-            .then(
-                if (interactive) {
-                    Modifier
                         .onKeyEvent { event ->
                             if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
-                            val delta = when (event.key) {
-                                Key.DirectionRight, Key.DirectionUp -> if (allowHalf) 0.5f else 1f
-                                Key.DirectionLeft, Key.DirectionDown -> if (allowHalf) -0.5f else -1f
-                                else -> 0f
+                            val target = when (event.key) {
+                                Key.DirectionRight, Key.DirectionUp -> latestValue + valueStep
+                                Key.DirectionLeft, Key.DirectionDown -> latestValue - valueStep
+                                else -> return@onKeyEvent false
                             }
-                            if (delta != 0f) {
-                                commit(latestValue + delta)
-                                true
-                            } else {
-                                false
-                            }
+                            adjust(target)
+                            true
                         }
                         .focusable()
-                } else {
-                    Modifier
-                },
+                } else Modifier,
             )
             .then(if (disabled) Modifier.alpha(theme.opacityDisabled) else Modifier),
         horizontalArrangement = Arrangement.spacedBy(gap),
     ) {
-        val displayValue = hoverValue ?: value
+        val displayValue = if (interactive) hoverValue ?: value else value
         val hoveredIndex = if (count <= 0) {
             null
         } else {
@@ -255,9 +243,42 @@ private fun NRateCore(
         }
         for (index in 0 until count) {
             val hoveredStar = hoveredIndex == index
+            fun valueAt(x: Float, width: Int): Float =
+                if (allowHalf && x < width / 2) index + 0.5f else index + 1f
+            val input = if (interactive) {
+                Modifier
+                    .pointerInput(index, allowHalf, clearable) {
+                        detectTapGestures { position ->
+                            // Compose can extend touch targets into the space between two stars.
+                            if (position.x < 0f || position.x >= this.size.width || position.y < 0f || position.y >= this.size.height) {
+                                return@detectTapGestures
+                            }
+                            val next = valueAt(position.x, this.size.width)
+                            if (clearable && next == latestValue) {
+                                cleared = true
+                                updateHover(null)
+                                latestOnValueChange(0f)
+                            } else latestOnValueChange(next)
+                        }
+                    }
+                    .pointerInput(index, allowHalf) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val pointer = event.changes.firstOrNull() ?: continue
+                                if (pointer.type == PointerType.Touch) continue
+                                if (event.type == PointerEventType.Enter) cleared = false
+                                if (!cleared && (event.type == PointerEventType.Enter || event.type == PointerEventType.Move)) {
+                                    updateHover(valueAt(pointer.position.x, this.size.width))
+                                }
+                            }
+                        }
+                    }
+            } else Modifier
             Box(
                 Modifier
                     .size(star)
+                    .then(input)
                     .clip(CircleShape)
                     .graphicsLayer {
                         val scale = if (hoveredStar && interactive) 1.05f else 1f
@@ -268,14 +289,19 @@ private fun NRateCore(
             ) {
                 val amount = (displayValue - index).coerceIn(0f, 1f)
                 if (icon != null) {
-                    icon(index, amount >= 0.5f)
+                    icon(index, amount >= 1f)
+                    if (allowHalf && amount >= 0.5f && amount < 1f) {
+                        Box(Modifier.clearAndSetSemantics {}.drawWithContent {
+                            clipRect(right = this.size.width / 2f) { this@drawWithContent.drawContent() }
+                        }) { icon(index, true) }
+                    }
                 } else {
                     Canvas(Modifier.size(star)) {
                         val path = starPathCache
                         drawStar(path, inactiveColor)
                         when {
-                            amount >= 0.999f -> drawStar(path, activeColor)
-                            amount >= 0.5f -> clipRect(0f, 0f, this.size.width / 2f, this.size.height) {
+                            amount >= 1f -> drawStar(path, activeColor)
+                            allowHalf && amount >= 0.5f -> clipRect(0f, 0f, this.size.width / 2f, this.size.height) {
                                 drawStar(path, activeColor)
                             }
                         }

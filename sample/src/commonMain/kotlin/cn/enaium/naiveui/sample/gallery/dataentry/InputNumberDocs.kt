@@ -49,7 +49,7 @@ fun InputNumberDocs() {
 
         DemoSection(
             title = "Min and max",
-            description = "Values are clamped to the min and max bounds; the buttons disable at the limits.",
+            description = "Out-of-range text is clamped on blur or Enter. A step button disables when its next step would cross a bound.",
         ) {
             var minMax by remember { mutableStateOf<Int?>(0) }
             Column(Modifier.width(240.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -378,7 +378,7 @@ private fun groupThousands(value: Double): String {
 private fun parseGrouped(input: String): Double? {
     val cleaned = input.replace(",", "").trim()
     if (cleaned.isEmpty()) return null
-    return cleaned.toDoubleOrNull()
+    return cleaned.toDoubleOrNull() ?: Double.NaN
 }
 
 private fun formatGrouped(value: Double?): String =
@@ -387,5 +387,5 @@ private fun formatGrouped(value: Double?): String =
 private fun parseCurrency(input: String): Double? {
     val cleaned = input.replace("\$", "").replace(",", "").trim()
     if (cleaned.isEmpty()) return null
-    return cleaned.toDoubleOrNull()
+    return cleaned.toDoubleOrNull() ?: Double.NaN
 }

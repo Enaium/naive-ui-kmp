@@ -27,6 +27,7 @@ import cn.enaium.naiveui.components.rememberNTabsState
 import cn.enaium.naiveui.sample.gallery.DemoSection
 import cn.enaium.naiveui.sample.gallery.DocsPage
 import cn.enaium.naiveui.theme.NSize
+import kotlinx.coroutines.delay
 
 @Composable
 private fun songPanes(): List<NTabPane> = listOf(
@@ -63,8 +64,6 @@ NTabs(
         ) {
             var lineValue by remember { mutableStateOf<String?>("oasis") }
             var cardValue by remember { mutableStateOf<String?>("signin") }
-            var username by remember { mutableStateOf("") }
-            var password by remember { mutableStateOf("") }
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 NCard(title = "Song of") {
                     NTabs(
@@ -84,6 +83,8 @@ NTabs(
                         animated = true,
                         panes = listOf(
                             NTabPane("signin", "Sign in") {
+                                var username by remember { mutableStateOf("") }
+                                var password by remember { mutableStateOf("") }
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     NInput(
                                         value = username,
@@ -144,9 +145,9 @@ NTabs(
                         if (panels.size == 1) {
                             message = "The last one!"
                         } else {
-                            val remaining = panels.filterNot { it.toString() == name }
-                            panels = remaining
-                            if (value == name) value = remaining.firstOrNull()?.toString()
+                            val index = panels.indexOf(name.toInt())
+                            panels = panels.filterIndexed { i, _ -> i != index }
+                            if (value == name) value = panels.getOrNull(index)?.toString()
                             message = "Closed $name"
                         }
                     },
@@ -306,7 +307,8 @@ NTabs(
                 value = value,
                 onValueChange = { value = it },
                 type = NTabsType.Card,
-                addable = panels.size < 10,
+                addable = true,
+                addDisabled = panels.size >= 10,
                 closable = panels.size > 1,
                 tabMinWidth = 80.dp,
                 prefix = { NText("Prefix") },
@@ -322,16 +324,16 @@ NTabs(
                     value = next.toString()
                 },
                 onClose = { name ->
-                    val remaining = panels.filterNot { it.toString() == name }
-                    panels = remaining
-                    if (value == name) value = remaining.lastOrNull()?.toString()
+                    val index = panels.indexOf(name.toInt())
+                    panels = panels.filterIndexed { i, _ -> i != index }
+                    if (value == name) value = panels[index.coerceAtMost(panels.lastIndex)].toString()
                 },
             )
         }
 
         DemoSection(
             title = "Before leave",
-            description = "`onBeforeLeave` can veto switching. This example blocks the \"Not allowed\" tab while the lock is enabled.",
+            description = "The leave hook can block a tab or delay activation for one second.",
         ) {
             var locked by remember { mutableStateOf(true) }
             var value by remember { mutableStateOf<String?>("okay") }
@@ -347,14 +349,22 @@ NTabs(
                 }
                 NTabs(
                     value = value,
-                    onValueChange = { value = it },
-                    onBeforeLeave = { target, _ ->
-                        if (locked && target == "not-allowed") {
-                            message = "Not allowed"
-                            false
-                        } else {
-                            message = "Switched to $target"
-                            true
+                    onValueChange = {
+                        value = it
+                        message = "Switched to $it"
+                    },
+                    onBeforeLeaveAsync = { target, _ ->
+                        when {
+                            target == "wait" -> {
+                                message = "Wait for 1s"
+                                delay(1000)
+                                true
+                            }
+                            locked && target == "not-allowed" -> {
+                                message = "Not allowed"
+                                false
+                            }
+                            else -> true
                         }
                     },
                     panes = panes,

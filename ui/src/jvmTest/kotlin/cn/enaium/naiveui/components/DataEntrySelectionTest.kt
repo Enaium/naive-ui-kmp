@@ -5,6 +5,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -496,6 +498,111 @@ class DataEntrySelectionTest {
         runOnIdle {
             assertEquals(setOf("leaf"), (value as List<*>).toSet())
         }
+    }
+
+    @Test
+    fun treeSelectParentStrategyDistinguishesMixedRowAndCheckboxClicks() = runComposeUiTest {
+        val options = listOf(
+            NTreeSelectOption("Parent", 0, listOf(
+                NTreeSelectOption("Branch", 1, listOf(NTreeSelectOption("A", 2), NTreeSelectOption("B", 3))),
+                NTreeSelectOption("Sibling", 4),
+                NTreeSelectOption("Disabled", 5, listOf(NTreeSelectOption("Separate", 6)), disabled = true),
+            )),
+        )
+        var value by mutableStateOf<Any?>(emptyList<Any>())
+        val partial = mutableListOf<List<Any>>()
+        setNContent {
+            NTreeSelect(
+                options = options,
+                value = value,
+                onValueChange = { value = it },
+                onUpdateIndeterminateKeys = { partial.add(it) },
+                multiple = true,
+                cascade = true,
+                checkable = true,
+                checkStrategy = NTreeCheckStrategy.Parent,
+                defaultExpandAll = true,
+                show = true,
+            )
+        }
+        onNodeWithText("Parent").performClick()
+        runOnIdle { assertEquals(listOf(0), value) }
+        onNodeWithText("A").performClick()
+        runOnIdle {
+            assertEquals(listOf(3, 4), value)
+            assertEquals(listOf(1, 0), partial.last())
+        }
+        onNodeWithText("Branch").performClick()
+        runOnIdle {
+            assertEquals(listOf(4), value)
+            assertEquals(listOf(0), partial.last())
+        }
+        onAllNodes(isToggleable())[0].performClick()
+        runOnIdle {
+            assertEquals(listOf(0), value)
+            assertEquals(emptyList(), partial.last())
+        }
+        onAllNodes(isToggleable())[5].assertIsOff()
+        onAllNodes(isToggleable())[6].assertIsOff()
+    }
+
+    @Test
+    fun treeSelectProjectsControlledTagsAndUnchecksOneDisplayedLeaf() = runComposeUiTest {
+        val options = listOf(NTreeSelectOption("Root", "root", listOf(
+            NTreeSelectOption("First", "a"), NTreeSelectOption("Second", "b"),
+        )))
+        var strategy by mutableStateOf(NTreeCheckStrategy.Child)
+        var controlled by mutableStateOf(listOf("root"))
+        val updates = mutableListOf<Any?>()
+        setNContent {
+            NTreeSelect(
+                options = options,
+                value = controlled,
+                onValueChange = { updates.add(it) },
+                multiple = true,
+                checkable = true,
+                cascade = true,
+                checkStrategy = strategy,
+            )
+        }
+        onNodeWithText("Root").assertDoesNotExist()
+        onNodeWithText("First").assertExists()
+        onNodeWithText("Second").assertExists()
+        onNode(hasClickAction() and hasAnySibling(hasText("First")), useUnmergedTree = true).performClick()
+        runOnIdle {
+            assertEquals(listOf("b"), updates.single())
+            strategy = NTreeCheckStrategy.Parent
+            controlled = listOf("b", "a")
+        }
+        onNodeWithText("Root").assertExists()
+        onNodeWithText("First").assertDoesNotExist()
+        onNodeWithText("Second").assertDoesNotExist()
+        runOnIdle { strategy = NTreeCheckStrategy.All }
+        onNodeWithText("Root").assertExists()
+        onNodeWithText("First").assertExists()
+        onNodeWithText("Second").assertExists()
+        runOnIdle { assertEquals(1, updates.size) }
+    }
+
+    @Test
+    fun treeSelectIndependentChecksOnlyToggleTheClickedKey() = runComposeUiTest {
+        var value by mutableStateOf<Any?>(listOf("leaf"))
+        setNContent {
+            NTreeSelect(
+                options = sampleNodes(),
+                value = value,
+                onValueChange = { value = it },
+                multiple = true,
+                checkable = true,
+                cascade = false,
+                defaultExpandAll = true,
+                show = true,
+            )
+        }
+        onAllNodes(isToggleable())[0].performClick()
+        runOnIdle { assertEquals(listOf("leaf", "parent"), value) }
+        onAllNodes(isToggleable())[0].performClick()
+        runOnIdle { assertEquals(listOf("leaf"), value) }
     }
 
     @Test

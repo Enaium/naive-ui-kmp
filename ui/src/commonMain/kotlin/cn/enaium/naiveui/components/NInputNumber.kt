@@ -3,7 +3,7 @@ package cn.enaium.naiveui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,11 +22,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -39,7 +44,9 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -50,38 +57,136 @@ import cn.enaium.naiveui.internal.NBaseText
 import cn.enaium.naiveui.internal.NClearButton
 import cn.enaium.naiveui.internal.nBorder
 import cn.enaium.naiveui.internal.nClickable
+import cn.enaium.naiveui.theme.LocalNLocale
 import cn.enaium.naiveui.theme.LocalNTheme
 import cn.enaium.naiveui.theme.NSize
 import cn.enaium.naiveui.theme.NStatus
 import cn.enaium.naiveui.theme.nSize
 import kotlin.math.abs
-import kotlin.math.pow
-import kotlin.math.round
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterIsInstance
 
 /** Where the increment/decrement controls are rendered. */
 enum class NInputNumberButtonPlacement { Left, Right, Both, None }
 
-private val NNumberPattern = Regex("^-?\\d*\\.?\\d*$")
+private val unfinishedDecimal = Regex("-?\\d+.*[.0]")
+private val decimalLiteral = Regex("[+-]?(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?|Infinity)")
+
+private fun parseNumber(input: String): Double? {
+    val text = input.trim()
+    if (text.isEmpty()) return null
+    if (text.length > 2 && text[0] == '0') {
+        val radix = when (text[1].lowercaseChar()) {
+            'x' -> 16
+            'b' -> 2
+            'o' -> 8
+            else -> 0
+        }
+        if (radix != 0) {
+            var result = 0.0
+            for (i in 2 until text.length) {
+                result = result * radix + (text[i].digitToIntOrNull(radix) ?: return Double.NaN)
+            }
+            return result
+        }
+    }
+    return if (decimalLiteral.matches(text)) text.toDoubleOrNull() ?: Double.NaN else Double.NaN
+}
+
+private fun decimalPlaces(value: Double): Int {
+    if (!value.isFinite() || value % 1.0 == 0.0) return 0
+    val number = value.toString()
+    val exponentIndex = number.indexOf('e', ignoreCase = true)
+    val end = if (exponentIndex < 0) number.length else exponentIndex
+    val point = number.indexOf('.')
+    val digits = if (point < 0) 0 else number.substring(point + 1, end).trimEnd('0').length
+    val exponent = if (exponentIndex < 0) 0 else number.substring(exponentIndex + 1).toInt()
+    return (digits - exponent).coerceAtLeast(0)
+}
 
 private fun formatNumber(value: Double?, precision: Int?): String {
     if (value == null) return ""
-    if (precision == null) {
-        return if (value == value.toLong().toDouble()) value.toLong().toString() else value.toString()
+    if (!value.isFinite()) return value.toString()
+    if (precision != null && abs(value) < 1e21 && decimalPlaces(value) <= precision) {
+        return fixedNumber(value, precision)
     }
-    if (precision <= 0) return round(value).toLong().toString()
-    val factor = 10.0.pow(precision)
-    val rounded = round(value * factor) / factor
-    val whole = rounded.toLong()
-    val fraction = round(abs(rounded - whole) * factor).toLong()
-    return "$whole.${fraction.toString().padStart(precision, '0')}"
+    val number = abs(value).toString()
+    val sign = if (value < 0) "-" else ""
+    val exponentIndex = number.indexOf('e', ignoreCase = true)
+    if (exponentIndex < 0) return sign + number.removeSuffix(".0")
+    val exponent = number.substring(exponentIndex + 1).toInt()
+    val mantissa = number.substring(0, exponentIndex).removeSuffix(".0")
+    if (exponent >= 21 || exponent < -6) {
+        return "$sign${mantissa}e${if (exponent > 0) "+" else ""}$exponent"
+    }
+    val digits = mantissa.replace(".", "")
+    val point = mantissa.substringBefore('.').length + exponent
+    val plain = when {
+        point <= 0 -> "0." + "0".repeat(-point) + digits
+        point >= digits.length -> digits.padEnd(point, '0')
+        else -> digits.substring(0, point) + "." + digits.substring(point)
+    }
+    return sign + plain
 }
 
-private fun applyPrecision(value: Double, precision: Int?): Double {
-    if (precision == null) return value
-    val factor = 10.0.pow(precision)
-    return round(value * factor) / factor
+// Number.toFixed rounds the exact binary value, including digits beyond the
+// shortest decimal representation returned by Double.toString().
+private fun fixedNumber(value: Double, precision: Int): String {
+    val bits = abs(value).toBits()
+    val exponentBits = (bits ushr 52).toInt()
+    var mantissa = bits and ((1L shl 52) - 1)
+    if (exponentBits != 0) mantissa += 1L shl 52
+    var exponent = maxOf(1, exponentBits) - 1023 - 52
+    if (mantissa == 0L) exponent = 0
+    else {
+        val trailing = mantissa.countTrailingZeroBits()
+        mantissa = mantissa ushr trailing
+        exponent += trailing
+    }
+
+    // For a negative exponent, m / 2^n = (m * 5^n) / 10^n. Store the exact
+    // numerator in groups of nine decimal digits until the final rounding.
+    val base = 1_000_000_000L
+    val groups = IntArray(2 + (abs(exponent) + 8) / 9)
+    groups[0] = (mantissa % base).toInt()
+    groups[1] = (mantissa / base).toInt()
+    var size = if (groups[1] == 0) 1 else 2
+    var powers = abs(exponent)
+    while (powers > 0) {
+        val batch = minOf(powers, if (exponent < 0) 12 else 29)
+        var factor = 1
+        repeat(batch) { factor *= if (exponent < 0) 5 else 2 }
+        var carry = 0L
+        for (i in 0 until size) {
+            val product = groups[i].toLong() * factor + carry
+            groups[i] = (product % base).toInt()
+            carry = product / base
+        }
+        if (carry != 0L) groups[size++] = carry.toInt()
+        powers -= batch
+    }
+    val scale = maxOf(0, -exponent)
+    val digits = buildString {
+        append(groups[size - 1])
+        for (i in size - 2 downTo 0) append(groups[i].toString().padStart(9, '0'))
+    }.padStart(scale + 1, '0')
+    val cut = digits.length - scale + precision
+    val fixed = StringBuilder(digits.take(cut).padEnd(cut, '0'))
+    if (cut < digits.length && digits[cut] >= '5') {
+        var i = fixed.lastIndex
+        while (i >= 0 && fixed[i] == '9') fixed[i--] = '0'
+        if (i < 0) fixed.insert(0, '1') else fixed[i] = fixed[i] + 1
+    }
+    if (precision > 0) fixed.insert(fixed.length - precision, '.')
+    if (value < 0) fixed.insert(0, '-')
+    return fixed.toString()
 }
+
+private fun roundedNumber(value: Double, precision: Int): Double =
+    if (!value.isFinite() || decimalPlaces(value) <= precision || abs(value) >= 1e21) value
+    else fixedNumber(value, precision.coerceAtLeast(0)).toDouble()
 
 /**
  * Numeric input with increment/decrement controls, ported from naive-ui's
@@ -96,8 +201,8 @@ fun NInputNumber(
     max: Double? = null,
     step: Double = 1.0,
     precision: Int? = null,
-    placeholder: String = "",
-    disabled: Boolean = false,
+    placeholder: String = LocalNLocale.current.inputNumber.placeholder,
+    disabled: Boolean = LocalNFormDisabled.current,
     readonly: Boolean = false,
     clearable: Boolean = false,
     size: NSize? = null,
@@ -122,79 +227,82 @@ fun NInputNumber(
     val height = theme.heightFor(resolvedSize)
     val fontSize = theme.fontSizeFor(resolvedSize)
     val interaction = remember { MutableInteractionSource() }
-    val focused by interaction.collectIsFocusedAsState()
+    var focused by remember { mutableStateOf(false) }
     val hovered by interaction.collectIsHoveredAsState()
+    val focusManager = LocalFocusManager.current
+    val focusRequester = remember { FocusRequester() }
 
-    fun display(next: Double?): String = format?.invoke(next) ?: formatNumber(next, precision)
+    fun display(next: Double?): String =
+        if (next?.isNaN() == true) next.toString() else format?.invoke(next) ?: formatNumber(next, precision)
 
-    var text by remember { mutableStateOf(display(value)) }
-
-    fun parseText(raw: String): Double? {
-        val parser = parse
-        if (parser != null) return parser(raw)
-        if (raw.isBlank() || raw == "-" || raw == "." || raw == "-.") return null
-        return raw.toDoubleOrNull()
+    var text by remember(value) { mutableStateOf(display(value)) }
+    val parsed = if (parse == null) parseNumber(text) else parse(text)
+    val stepSize = if (step == 0.0 || step.isNaN()) 1.0 else abs(step)
+    val stepPlaces = remember(stepSize, min, max) {
+        maxOf(decimalPlaces(stepSize), decimalPlaces(min ?: 0.0), decimalPlaces(max ?: 0.0))
     }
 
-    fun normalize(next: Double): Double {
-        var result = applyPrecision(next, precision)
-        if (min != null) result = maxOf(result, min)
-        if (max != null) result = minOf(result, max)
-        return applyPrecision(result, precision)
-    }
-
-    fun valid(next: Double): Boolean = validator?.invoke(next) ?: true
-
-    fun emitFromText(raw: String) {
-        if (!updateValueOnInput || parse != null) return
-        val parsed = parseText(raw)
-        if (parsed == null) {
-            onValueChange(null)
-            return
+    fun candidate(number: Double, offset: Double, commit: Boolean): Double? {
+        if (number.isNaN()) return null
+        val digits = decimalPlaces(number)
+        if (!commit && precision != null && digits > precision) return null
+        var next = when {
+            offset != 0.0 -> roundedNumber(number + offset, precision ?: maxOf(digits, stepPlaces))
+            precision != null && digits > precision -> roundedNumber(number, precision)
+            else -> number
         }
-        val normalized = normalize(parsed)
-        if (valid(normalized)) onValueChange(normalized)
+        if (next.isNaN()) return null
+        if (max != null && next > max) {
+            if (!commit) return null
+            next = max
+        }
+        if (min != null && next < min) {
+            if (!commit) return null
+            next = min
+        }
+        return next.takeIf { validator?.invoke(it) != false }
     }
 
-    fun commit() {
-        val parsed = parseText(text)
-        if (parsed == null) {
-            onValueChange(null)
-            text = ""
-            return
-        }
-        val normalized = normalize(parsed)
-        if (valid(normalized)) {
-            onValueChange(normalized)
-            text = display(normalized)
+    fun update(next: Double?) {
+        val same = if (next == null) value == null else value != null && next == value
+        if (same) text = display(value) else onValueChange(next)
+    }
+
+    fun type(next: String) {
+        text = next
+        if (!updateValueOnInput || parse != null || format != null || precision != null) return
+        if (next == "-" || next == "-0" || ('.' in next && unfinishedDecimal.matches(next))) return
+        val number = parseNumber(next)
+        if (number == null) update(null) else candidate(number, 0.0, commit = false)?.let(::update)
+    }
+
+    fun stepTo(next: Double?) {
+        focusRequester.requestFocus()
+        if (value == null) {
+            val initial = when {
+                min != null -> maxOf(0.0, min)
+                max != null -> minOf(0.0, max)
+                else -> 0.0
+            }
+            update(initial)
         } else {
-            text = display(value)
+            update(next)
         }
     }
 
-    fun stepBy(delta: Double) {
-        val base = parseText(text) ?: value ?: 0.0
-        val next = normalize(base + delta)
-        if (!valid(next)) return
-        text = display(next)
-        onValueChange(next)
+    fun commitDraft(): Boolean {
+        val number = if (parse == null) parseNumber(text) else parse(text)
+        val next = number?.let { candidate(it, 0.0, commit = true) ?: return false }
+        update(next)
+        return true
     }
 
-    LaunchedEffect(value) {
-        if (!focused) text = display(value)
+    fun finishEditing() {
+        if (disabled || readonly) return
+        if (parsed == null || candidate(parsed, 0.0, commit = true) != null) focusManager.clearFocus()
     }
 
-    var hasFocused by remember { mutableStateOf(false) }
-    LaunchedEffect(focused) {
-        if (focused) {
-            hasFocused = true
-            onFocus?.invoke()
-        } else if (hasFocused) {
-            commit()
-            onBlur?.invoke()
-        }
-    }
-
+    val invalid = parsed != null && candidate(parsed, 0.0, commit = false) == null
     val effectiveStatus = status ?: LocalNFormItemStatus.current
     val statusColors = if (effectiveStatus != null && effectiveStatus != NStatus.Default) {
         theme.colors.status(effectiveStatus)
@@ -216,15 +324,16 @@ fun NInputNumber(
     val textStyle = theme.typography.style(fontSize, color = textColor)
     val shape = RoundedCornerShape(theme.borderRadius)
     val background = if (disabled) theme.colors.inputDisabled else theme.colors.input
-    val current = parseText(text) ?: value
-
-    val canDecrement = !disabled && !readonly && (min == null || current == null || current > min)
-    val canIncrement = !disabled && !readonly && (max == null || current == null || current < max)
+    val decrement = parsed?.let { candidate(it, -stepSize, commit = false) }
+    val increment = parsed?.let { candidate(it, stepSize, commit = false) }
+    val canStep = !disabled && !readonly && (value != null || validator == null)
+    val canDecrement = canStep && (parsed == null || decrement != null)
+    val canIncrement = canStep && (parsed == null || increment != null)
     val showControls = showButton && buttonPlacement != NInputNumberButtonPlacement.None
     val showLeftControls = showControls && buttonPlacement == NInputNumberButtonPlacement.Left
     val showRightControls = showControls && buttonPlacement == NInputNumberButtonPlacement.Right
     val showBothControls = showControls && buttonPlacement == NInputNumberButtonPlacement.Both
-    val showClear = clearable && !disabled && !readonly && (value != null || text.isNotEmpty())
+    val showClear = clearable && !disabled && !readonly && text.isNotEmpty()
 
     Row(
         modifier
@@ -242,18 +351,13 @@ fun NInputNumber(
                 icon = minusIcon ?: NIcons.Remove,
                 enabled = canDecrement,
                 height = height,
-                onClick = { stepBy(-step) },
+                onClick = { stepTo(decrement) },
             )
         } else if (showLeftControls) {
-            NNumberStepper(
-                height = height,
-                canIncrement = canIncrement,
-                canDecrement = canDecrement,
-                onIncrement = { stepBy(step) },
-                onDecrement = { stepBy(-step) },
-                addIcon = addIcon,
-                minusIcon = minusIcon,
-            )
+            Column {
+                NNumberStepButton(addIcon ?: NIcons.ArrowUp, canIncrement, height / 2, { stepTo(increment) })
+                NNumberStepButton(minusIcon ?: NIcons.ChevronDownFilled, canDecrement, height / 2, { stepTo(decrement) })
+            }
         }
         Row(
             Modifier.weight(1f).fillMaxHeight().padding(horizontal = 10.dp),
@@ -275,42 +379,48 @@ fun NInputNumber(
                 }
                 BasicTextField(
                     value = text,
-                    onValueChange = { next ->
-                        val allowed = parse != null || NNumberPattern.matches(next)
-                        if (!readonly && allowed) {
-                            text = next
-                            emitFromText(next)
-                        }
-                    },
+                    onValueChange = { if (!disabled && !readonly) type(it) },
                     modifier = Modifier
                         .fillMaxWidth()
+                        .focusRequester(focusRequester)
+                        .onFocusChanged { state ->
+                            if (focused != state.isFocused) {
+                                focused = state.isFocused
+                                if (focused) onFocus?.invoke()
+                                else {
+                                    if (!disabled && !readonly) commitDraft()
+                                    text = display(value)
+                                    onBlur?.invoke()
+                                }
+                            }
+                        }
                         .onPreviewKeyEvent { event ->
-                            if (event.type != KeyEventType.KeyDown || disabled || !keyboardEnabled) {
+                            if (event.type != KeyEventType.KeyDown || disabled || readonly) {
                                 return@onPreviewKeyEvent false
                             }
                             when (event.key) {
-                                Key.DirectionUp -> {
-                                    if (canIncrement) stepBy(step)
+                                Key.DirectionUp, Key.DirectionDown -> {
+                                    val up = event.key == Key.DirectionUp
+                                    if (!keyboardEnabled || !(if (up) canIncrement else canDecrement)) {
+                                        return@onPreviewKeyEvent false
+                                    }
+                                    if (commitDraft()) stepTo(if (up) increment else decrement)
                                     true
                                 }
-                                Key.DirectionDown -> {
-                                    if (canDecrement) stepBy(-step)
-                                    true
-                                }
-                                Key.Enter -> {
-                                    commit()
+                                Key.Enter, Key.NumPadEnter -> {
+                                    finishEditing()
                                     true
                                 }
                                 else -> false
                             }
                         },
-                    textStyle = textStyle,
+                    textStyle = if (invalid) textStyle.copy(textDecoration = TextDecoration.LineThrough) else textStyle,
                     enabled = !disabled,
                     readOnly = readonly,
                     singleLine = true,
                     cursorBrush = SolidColor(statusColors?.color ?: theme.colors.primary),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { commit() }),
+                    keyboardActions = KeyboardActions(onDone = { finishEditing() }),
                     interactionSource = interaction,
                 )
             }
@@ -327,7 +437,7 @@ fun NInputNumber(
                     NClearButton(
                         onClick = {
                             text = ""
-                            onValueChange(null)
+                            update(null)
                         },
                         size = 16.dp,
                         iconSize = 11.dp,
@@ -340,18 +450,11 @@ fun NInputNumber(
                 icon = addIcon ?: NIcons.Add,
                 enabled = canIncrement,
                 height = height,
-                onClick = { stepBy(step) },
+                onClick = { stepTo(increment) },
             )
         } else if (showRightControls) {
-            NNumberStepper(
-                height = height,
-                canIncrement = canIncrement,
-                canDecrement = canDecrement,
-                onIncrement = { stepBy(step) },
-                onDecrement = { stepBy(-step) },
-                addIcon = addIcon,
-                minusIcon = minusIcon,
-            )
+            NNumberStepButton(minusIcon ?: NIcons.Remove, canDecrement, height, { stepTo(decrement) })
+            NNumberStepButton(addIcon ?: NIcons.Add, canIncrement, height, { stepTo(increment) })
         }
     }
 }
@@ -366,8 +469,8 @@ fun NInputNumber(
     max: Int? = null,
     step: Int = 1,
     precision: Int? = null,
-    placeholder: String = "",
-    disabled: Boolean = false,
+    placeholder: String = LocalNLocale.current.inputNumber.placeholder,
+    disabled: Boolean = LocalNFormDisabled.current,
     readonly: Boolean = false,
     clearable: Boolean = false,
     size: NSize? = null,
@@ -387,7 +490,10 @@ fun NInputNumber(
 ) {
     NInputNumber(
         value = value?.toDouble(),
-        onValueChange = { next -> onValueChange(next?.roundToInt()) },
+        onValueChange = { next ->
+            val integer = next?.roundToInt()
+            if (integer != value) onValueChange(integer)
+        },
         modifier = modifier,
         min = min?.toDouble(),
         max = max?.toDouble(),
@@ -415,32 +521,6 @@ fun NInputNumber(
 }
 
 @Composable
-private fun NNumberStepper(
-    height: Dp,
-    canIncrement: Boolean,
-    canDecrement: Boolean,
-    onIncrement: () -> Unit,
-    onDecrement: () -> Unit,
-    addIcon: ImageVector?,
-    minusIcon: ImageVector?,
-) {
-    Column {
-        NNumberStepButton(
-            icon = addIcon ?: NIcons.ArrowUp,
-            enabled = canIncrement,
-            height = height / 2,
-            onClick = onIncrement,
-        )
-        NNumberStepButton(
-            icon = minusIcon ?: NIcons.ChevronDownFilled,
-            enabled = canDecrement,
-            height = height / 2,
-            onClick = onDecrement,
-        )
-    }
-}
-
-@Composable
 private fun NNumberStepButton(
     icon: ImageVector,
     enabled: Boolean,
@@ -451,12 +531,26 @@ private fun NNumberStepButton(
     val theme = LocalNTheme.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val step by rememberUpdatedState(onClick)
+    LaunchedEffect(interaction, enabled) {
+        if (enabled) interaction.interactions.filterIsInstance<PressInteraction>().collectLatest { event ->
+            if (event is PressInteraction.Press) {
+                // Upstream starts a 100 ms interval after holding for 800 ms.
+                delay(900)
+                while (true) {
+                    step()
+                    delay(100)
+                }
+            }
+        }
+    }
     Box(
         modifier
             .width(22.dp)
             .height(height)
             .background(if (hovered && enabled) theme.colors.pressed else Color.Transparent)
             .hoverable(interaction, enabled = enabled)
+            .focusProperties { canFocus = false }
             .nClickable(interaction, enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

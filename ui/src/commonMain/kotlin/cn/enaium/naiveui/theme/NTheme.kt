@@ -385,6 +385,56 @@ data class NThemeOverrides(
     val components: Map<String, NComponentOverrides> = emptyMap(),
 )
 
+internal fun NThemeOverrides.over(parent: NThemeOverrides?): NThemeOverrides {
+    if (parent == null || this === parent) return this
+    return copy(
+        primaryColor = primaryColor ?: parent.primaryColor,
+        primaryColorHover = primaryColorHover ?: parent.primaryColorHover,
+        primaryColorPressed = primaryColorPressed ?: parent.primaryColorPressed,
+        infoColor = infoColor ?: parent.infoColor,
+        successColor = successColor ?: parent.successColor,
+        warningColor = warningColor ?: parent.warningColor,
+        errorColor = errorColor ?: parent.errorColor,
+        textColor1 = textColor1 ?: parent.textColor1,
+        textColor2 = textColor2 ?: parent.textColor2,
+        textColor3 = textColor3 ?: parent.textColor3,
+        borderColor = borderColor ?: parent.borderColor,
+        dividerColor = dividerColor ?: parent.dividerColor,
+        cardColor = cardColor ?: parent.cardColor,
+        modalColor = modalColor ?: parent.modalColor,
+        popoverColor = popoverColor ?: parent.popoverColor,
+        bodyColor = bodyColor ?: parent.bodyColor,
+        borderRadius = borderRadius ?: parent.borderRadius,
+        borderRadiusSmall = borderRadiusSmall ?: parent.borderRadiusSmall,
+        fontSize = fontSize ?: parent.fontSize,
+        height = height ?: parent.height,
+        components = parent.components.withComponentOverrides(components),
+    )
+}
+
+private fun Map<String, NComponentOverrides>.withComponentOverrides(
+    overrides: Map<String, NComponentOverrides>,
+): Map<String, NComponentOverrides> {
+    if (isEmpty()) return overrides
+    if (overrides.isEmpty()) return this
+    val merged = toMutableMap()
+    for ((name, child) in overrides) {
+        val parent = this[name]
+        merged[name] = if (parent == null) child else child.copy(
+            color = child.color ?: parent.color,
+            colorHover = child.colorHover ?: parent.colorHover,
+            colorPressed = child.colorPressed ?: parent.colorPressed,
+            textColor = child.textColor ?: parent.textColor,
+            borderColor = child.borderColor ?: parent.borderColor,
+            borderRadius = child.borderRadius ?: parent.borderRadius,
+            height = child.height ?: parent.height,
+            fontSize = child.fontSize ?: parent.fontSize,
+            fontWeight = child.fontWeight ?: parent.fontWeight,
+        )
+    }
+    return merged
+}
+
 @Immutable
 data class NTheme(
     val colors: NColors,
@@ -431,7 +481,7 @@ data class NTheme(
             } else {
                 typography
             },
-            components = components + overrides.components,
+            components = components.withComponentOverrides(overrides.components),
         )
     }
 
