@@ -9,10 +9,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isNotEnabled
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -21,6 +25,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import kotlinx.datetime.LocalDate
+import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.LocalTime
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -96,13 +101,17 @@ class DataEntryPickerTest {
     }
 
     @Test
-    fun datePickerRangeShortcutCommitsPair() = runComposeUiTest {
+    fun datePickerRangeShortcutCommitsOnlyAllowedEndpoints() = runComposeUiTest {
         var value by mutableStateOf<Pair<LocalDate, LocalDate>?>(null)
         setNContent {
             NDatePicker(
                 value = value,
                 onValueChange = { value = it },
+                max = LocalDate(2024, 1, 31),
                 shortcuts = { select ->
+                    NButton(onClick = { select(LocalDate(2024, 1, 1) to LocalDate(2024, 2, 1)) }) {
+                        NText("Next month")
+                    }
                     NButton(onClick = { select(LocalDate(2024, 1, 1) to LocalDate(2024, 1, 31)) }) {
                         NText("This month")
                     }
@@ -111,6 +120,8 @@ class DataEntryPickerTest {
         }
         onNodeWithText("Start Date").performClick()
         waitUntil { onAllNodesWithText("This month").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("Next month").performClick()
+        runOnIdle { assertNull(value) }
         onNodeWithText("This month").performClick()
         runOnIdle {
             assertEquals(LocalDate(2024, 1, 1) to LocalDate(2024, 1, 31), value)
@@ -167,6 +178,149 @@ class DataEntryPickerTest {
     }
 
     @Test
+    fun dateRangeConfirmsReverseSelectionWithDefaultActions() = runComposeUiTest {
+        val original = LocalDate(2024, 1, 1) to LocalDate(2024, 1, 31)
+        var value by mutableStateOf<Pair<LocalDate, LocalDate>?>(original)
+        setNContent { NDatePicker(value = value, onValueChange = { value = it }) }
+        onNodeWithText("2024-01-01").performClick()
+        onAllNodesWithText("20")[0].performClick()
+        onNodeWithText("Confirm").assertIsNotEnabled()
+        onAllNodesWithText("10")[0].performClick()
+        runOnIdle { assertEquals(original, value) }
+        onNodeWithText("Confirm").performClick()
+        runOnIdle { assertEquals(LocalDate(2024, 1, 10) to LocalDate(2024, 1, 20), value) }
+    }
+
+    @Test
+    fun monthPanelChecksTheDateItWouldEmit() = runComposeUiTest {
+        var value by mutableStateOf<LocalDate?>(LocalDate(2024, 3, 1))
+        var disabled by mutableStateOf(false)
+        setNContent {
+            NDatePicker(
+                value = value,
+                onValueChange = { value = it },
+                type = NDatePickerType.Month,
+                min = LocalDate(2024, 1, 15),
+                isDateDisabled = { it == LocalDate(2024, 2, 1) },
+                disabled = disabled,
+                panel = true,
+            )
+        }
+        onNodeWithText("Jan").assertIsNotEnabled()
+        onNodeWithText("Feb").assertIsNotEnabled()
+        onNodeWithText("Apr").performClick()
+        runOnIdle {
+            assertEquals(LocalDate(2024, 4, 1), value)
+            disabled = true
+        }
+        onNodeWithText("May").assertIsNotEnabled()
+    }
+
+    @Test
+    fun yearPanelCanNavigateToTheFollowingDecade() = runComposeUiTest {
+        var value by mutableStateOf<LocalDate?>(LocalDate(2029, 1, 1))
+        setNContent {
+            NDatePicker(value = value, onValueChange = { value = it }, type = NDatePickerType.Year, panel = true)
+        }
+        onNodeWithContentDescription("Next year").performClick()
+        onNodeWithText("2034").performClick()
+        runOnIdle { assertEquals(LocalDate(2034, 1, 1), value) }
+    }
+
+    @Test
+    fun dateTimePickerRejectsInvalidDraftAndPreservesTimeWhenEditingDate() = runComposeUiTest {
+        val original = LocalDateTime(2024, 2, 28, 13, 15, 16, 123_456_789)
+        var value by mutableStateOf<LocalDateTime?>(original)
+        lateinit var controller: NDatePickerController
+        setNContent {
+            controller = rememberNDatePickerController()
+            NDatePicker(
+                value = value,
+                onValueChange = { value = it },
+                format = "yyyy--MM--dd HH:mm:ss",
+                isDateDisabled = { it.day == 27 },
+                updateValueOnClose = true,
+                controller = controller,
+            )
+        }
+        onNodeWithText("2024--02--28 13:15:16").performClick()
+        onNode(hasSetTextAction()).performTextReplacement("2024-02-27")
+        onNodeWithText("Confirm").assertIsNotEnabled()
+        onNode(hasSetTextAction()).performTextReplacement("2024-02-29")
+        onNode(hasSetTextAction()).performTextReplacement("2024-02-30")
+        onNodeWithText("Confirm").assertIsNotEnabled()
+        runOnIdle { controller.blur() }
+        waitUntil { onAllNodesWithText("Confirm").fetchSemanticsNodes().isEmpty() }
+        runOnIdle { assertEquals(original, value) }
+        onNodeWithText("2024--02--28 13:15:16").performClick()
+        onNode(hasSetTextAction()).performTextReplacement("2024-02-29")
+        onNodeWithText("Confirm").performClick()
+        runOnIdle { assertEquals(LocalDateTime(LocalDate(2024, 2, 29), original.time), value) }
+    }
+
+    @Test
+    fun dateTimeRangeRequiresTwoValidEditedDates() = runComposeUiTest {
+        val start = LocalDateTime(2024, 2, 15, 8, 30)
+        val end = LocalDateTime(2024, 2, 20, 17, 30)
+        var value by mutableStateOf<Pair<LocalDateTime, LocalDateTime>?>(start to end)
+        setNContent {
+            NDateTimeRangePicker(
+                value = value,
+                onValueChange = { value = it },
+                isDateDisabled = { it.day == 21 },
+            )
+        }
+        onNodeWithText("2024-02-15 08:30:00").performClick()
+        val endInput = onAllNodes(hasSetTextAction())[1]
+        endInput.performTextReplacement("2024-02-21")
+        onNodeWithText("Confirm").assertIsNotEnabled()
+        endInput.performTextReplacement("2024-02-3")
+        onNodeWithText("Confirm").assertIsNotEnabled()
+        endInput.performTextReplacement("2024-02-29")
+        onNodeWithText("Confirm").performClick()
+        runOnIdle { assertEquals(start to LocalDateTime(LocalDate(2024, 2, 29), end.time), value) }
+    }
+
+    @Test
+    fun dateTimeRangeCompletesTypedStartWithEarlierCalendarDate() = runComposeUiTest {
+        var value by mutableStateOf<Pair<LocalDateTime, LocalDateTime>?>(null)
+        setNContent {
+            NDateTimeRangePicker(
+                value = value,
+                onValueChange = { value = it },
+                defaultStartTime = LocalTime(8, 30),
+                defaultEndTime = LocalTime(17, 45),
+            )
+        }
+        onNodeWithText("Start Date").performClick()
+        onAllNodes(hasSetTextAction())[0].performTextReplacement("2024-02-20")
+        onAllNodesWithText("12")[0].performClick()
+        onNodeWithText("Confirm").performClick()
+        runOnIdle {
+            assertEquals(LocalDateTime(2024, 2, 12, 17, 45) to LocalDateTime(2024, 2, 20, 8, 30), value)
+        }
+    }
+
+    @Test
+    fun dateTimePickerPassesDisabledValuesToTimeColumns() = runComposeUiTest {
+        val value = LocalDateTime(2024, 2, 28, 1, 30)
+        setNContent {
+            NDatePicker(
+                value = value,
+                onValueChange = {},
+                isHourDisabled = { it == 2 },
+                isMinuteDisabled = { it == 31 },
+                isSecondDisabled = { it == 1 },
+            )
+        }
+        onNodeWithText("2024-02-28 01:30:00").performClick()
+        onNodeWithText("01:30:00").performClick()
+        onNode(hasText("02") and isNotEnabled()).assertExists()
+        onNode(hasText("31") and isNotEnabled()).assertExists()
+        onNode(hasText("01") and isNotEnabled()).assertExists()
+    }
+
+    @Test
     fun timePickerSelectsHourImmediately() = runComposeUiTest {
         var value by mutableStateOf<LocalTime?>(LocalTime(1, 30, 0))
         setNContent {
@@ -194,6 +348,52 @@ class DataEntryPickerTest {
         runOnIdle { assertEquals(LocalTime(1, 30, 0), value) }
         onAllNodesWithText("03")[0].performClick()
         runOnIdle { assertEquals(LocalTime(3, 30, 0), value) }
+    }
+
+    @Test
+    fun timePickerMeridiemRespectsDisabledHoursAndSteps() = runComposeUiTest {
+        var value by mutableStateOf<LocalTime?>(LocalTime(5, 30, 10, 987_654_321))
+        var step by mutableStateOf(1)
+        setNContent {
+            NTimePicker(
+                value = value,
+                onValueChange = { value = it },
+                use12Hours = true,
+                hourStep = step,
+                isHourDisabled = { it == 17 },
+            )
+        }
+        onNodeWithText("05:30:10").performClick()
+        onNodeWithText("PM").assertIsNotEnabled()
+        runOnIdle { step = 5 }
+        onNodeWithText("PM").performClick()
+        runOnIdle { assertEquals(LocalTime(15, 30, 10, 987_654_321), value) }
+        onNodeWithText("8").performClick()
+        runOnIdle { assertEquals(LocalTime(20, 30, 10, 987_654_321), value) }
+    }
+
+    @Test
+    fun timePickerRejectsDisabledDraftUntilAllFieldsAreValid() = runComposeUiTest {
+        var value by mutableStateOf<LocalTime?>(LocalTime(1, 30))
+        var blockAllHours by mutableStateOf(true)
+        setNContent {
+            NTimePicker(
+                value = value,
+                onValueChange = { value = it },
+                isHourDisabled = { blockAllHours || it == 1 },
+            )
+        }
+        onNodeWithText("01:30:00").performClick()
+        onNodeWithText("Confirm").assertIsNotEnabled()
+        onNodeWithText("Now").assertIsNotEnabled()
+        onNodeWithText("Now").performClick()
+        onAllNodesWithText("31")[0].performClick()
+        runOnIdle {
+            assertEquals(LocalTime(1, 30), value)
+            blockAllHours = false
+        }
+        onAllNodesWithText("02")[0].performClick()
+        runOnIdle { assertEquals(LocalTime(2, 31), value) }
     }
 
     @Test

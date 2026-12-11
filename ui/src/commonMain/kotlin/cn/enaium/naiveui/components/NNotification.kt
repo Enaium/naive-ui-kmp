@@ -26,7 +26,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -149,7 +148,6 @@ fun rememberNNotification(): NNotificationApi =
         ?: error("NNotificationProvider is required to use NNotificationApi")
 
 private class NNotificationEntry(
-    val id: Long,
     val options: NNotificationOptions,
     val titleState: MutableState<String?>,
     val contentState: MutableState<String?>,
@@ -168,26 +166,32 @@ fun NNotificationProvider(
     content: @Composable () -> Unit,
 ) {
     val entries = remember { mutableStateListOf<NNotificationEntry>() }
-    var nextId by remember { mutableStateOf(0L) }
+
+    fun dismiss(entry: NNotificationEntry) {
+        if (entries.remove(entry)) entry.options.onAfterLeave?.invoke()
+    }
+
     val api = remember(max) {
         NNotificationApi(
             show = { options ->
-                val id = nextId++
-                if (max > 0 && entries.size >= max) entries.removeAt(0)
                 val titleState = mutableStateOf(options.title)
                 val contentState = mutableStateOf(options.content)
                 val typeState = mutableStateOf(options.type)
-                entries.add(NNotificationEntry(id, options, titleState, contentState, typeState))
-                NNotificationHandle(titleState, contentState, typeState) {
-                    entries.removeAll { it.id == id }
-                }
+                val entry = NNotificationEntry(options, titleState, contentState, typeState)
+                entries.add(entry)
+                while (max > 0 && entries.size > max) dismiss(entries.first())
+                NNotificationHandle(titleState, contentState, typeState) { dismiss(entry) }
             },
-            clear = { entries.clear() },
+            clear = {
+                val removing = entries.toList()
+                entries.clear()
+                removing.forEach { it.options.onAfterLeave?.invoke() }
+            },
         )
     }
     CompositionLocalProvider(LocalNNotification provides api) {
         content()
-        NNotificationHost(entries, placement, scrollable) { id -> entries.removeAll { it.id == id } }
+        NNotificationHost(entries, placement, scrollable, ::dismiss)
     }
 }
 
@@ -196,7 +200,7 @@ private fun NNotificationHost(
     entries: List<NNotificationEntry>,
     placement: NNotificationPlacement,
     scrollable: Boolean,
-    onClose: (Long) -> Unit,
+    onClose: (NNotificationEntry) -> Unit,
 ) {
     if (entries.isEmpty()) return
     val margin = with(LocalDensity.current) { 20.dp.roundToPx() }
@@ -229,8 +233,8 @@ private fun NNotificationHost(
             val stack: @Composable () -> Unit = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     entries.forEach { entry ->
-                        key(entry.id) {
-                            NNotificationCard(entry) { onClose(entry.id) }
+                        key(entry) {
+                            NNotificationCard(entry) { onClose(entry) }
                         }
                     }
                 }
@@ -256,10 +260,10 @@ private fun NNotificationCard(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
 
-    LaunchedEffect(entry.id, options.duration, hovered) {
-        if (options.duration > 0 && !(options.keepAliveOnHover && hovered)) {
+    val paused = options.keepAliveOnHover && hovered
+    LaunchedEffect(entry, options.duration, paused) {
+        if (options.duration > 0 && !paused) {
             delay(options.duration)
-            options.onAfterLeave?.invoke()
             onClose()
         }
     }

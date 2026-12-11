@@ -107,22 +107,24 @@ data class NFormRule(
 private fun isEmptyValue(value: Any?): Boolean = when (value) {
     null -> true
     is String -> value.isBlank()
+    is Array<*> -> value.isEmpty()
     is Collection<*> -> value.isEmpty()
     is Map<*, *> -> value.isEmpty()
     else -> false
 }
 
-private fun measure(value: Any?): Int? = when (value) {
-    is String -> value.length
-    is Number -> value.toInt()
-    is Collection<*> -> value.size
-    is Map<*, *> -> value.size
+private fun measure(value: Any?): Double? = when (value) {
+    is String -> value.length.toDouble()
+    is Number -> value.toDouble()
+    is Array<*> -> value.size.toDouble()
+    is Collection<*> -> value.size.toDouble()
+    is Map<*, *> -> value.size.toDouble()
     else -> null
 }
 
 private fun NFormRuleType.accepts(value: Any?): Boolean = when (this) {
     NFormRuleType.String -> value is String
-    NFormRuleType.Number -> value is Number
+    NFormRuleType.Number -> value is Number && !value.toDouble().isNaN()
     NFormRuleType.Array -> value is Collection<*> || value is Array<*>
     NFormRuleType.Boolean -> value is Boolean
     NFormRuleType.Email -> value is String && EMAIL.matches(value)

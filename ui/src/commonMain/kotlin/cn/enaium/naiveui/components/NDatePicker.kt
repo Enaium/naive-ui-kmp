@@ -161,8 +161,6 @@ private fun nDateDefaultActions(type: NDatePickerType): Set<NDatePickerAction> =
         setOf(NDatePickerAction.Clear, NDatePickerAction.Now, NDatePickerAction.Confirm)
     NDatePickerType.DatetimeRange ->
         setOf(NDatePickerAction.Clear, NDatePickerAction.Confirm)
-    NDatePickerType.MonthRange, NDatePickerType.YearRange, NDatePickerType.QuarterRange ->
-        setOf(NDatePickerAction.Cancel, NDatePickerAction.Confirm)
     else -> setOf(NDatePickerAction.Now)
 }
 
@@ -237,7 +235,7 @@ internal fun nDateFormat(
                 val marker = if (time.hour >= 12) locale.pm else locale.am
                 out.append(if (length >= 3) marker.uppercase() else marker.lowercase())
             }
-            else -> out.append(char)
+            else -> out.append(pattern, index, index + length)
         }
         index += length
     }
@@ -579,7 +577,6 @@ private fun NDateCalendarPanel(
     val theme = LocalNTheme.current
     val locale = LocalNLocale.current
     var view by remember(type) { mutableStateOf(nDatePanelInitialView(type)) }
-    val disabledPredicate = remember(isDateDisabled) { isDateDisabled }
 
     fun previousMonth() {
         if (month == 1) {
@@ -636,7 +633,7 @@ private fun NDateCalendarPanel(
                 }
                 NDatePanelView.Year -> {
                     val decadeStart = year - ((year % 10 + 10) % 10) - 1
-                    NPanelNavButton(NIcons.ChevronLeft, locale.date.prevYear) { onYearChange(year - 12) }
+                    NPanelNavButton(NIcons.ChevronLeft, locale.date.prevYear) { onYearChange(year - 10) }
                     Row(Modifier.weight(1f), horizontalArrangement = Arrangement.Center) {
                         NText(
                             "$decadeStart - ${decadeStart + 11}",
@@ -645,7 +642,7 @@ private fun NDateCalendarPanel(
                             color = theme.colors.text2,
                         )
                     }
-                    NPanelNavButton(NIcons.ChevronRight, locale.date.nextYear) { onYearChange(year + 12) }
+                    NPanelNavButton(NIcons.ChevronRight, locale.date.nextYear) { onYearChange(year + 10) }
                 }
             }
         }
@@ -675,7 +672,8 @@ private fun NDateCalendarPanel(
                                     endpoint = isEndpoint,
                                     inRange = inRange,
                                     isToday = date == today,
-                                    disabled = disabledPredicate(date),
+                                    disabled = isDateDisabled(date) || (type == NDatePickerType.Week &&
+                                        isDateDisabled(nDateWeekStart(date, firstDayOfWeek))),
                                     onClick = { onSelectDate(date) },
                                 )
                             }
@@ -694,7 +692,9 @@ private fun NDateCalendarPanel(
                             NChoiceCell(
                                 label = nDateFormatValue(LocalDate(year, value, 1), monthFormat, locale.date),
                                 selected = selectedMonth == value || rangeStartMonth == value || rangeEndMonth == value,
-                                disabled = isMonthDisabled(year, value),
+                                disabled = isMonthDisabled(year, value) ||
+                                    ((type == NDatePickerType.Month || type == NDatePickerType.MonthRange) &&
+                                        isDateDisabled(LocalDate(year, value, 1))),
                                 modifier = Modifier.weight(1f),
                                 onClick = {
                                     when (type) {
@@ -725,7 +725,8 @@ private fun NDateCalendarPanel(
                             NChoiceCell(
                                 label = "Q$quarter",
                                 selected = selectedQuarter == quarter || startQuarter == quarter || endQuarter == quarter,
-                                disabled = isQuarterDisabled(year, quarter),
+                                disabled = isQuarterDisabled(year, quarter) ||
+                                    isDateDisabled(LocalDate(year, (quarter - 1) * 3 + 1, 1)),
                                 modifier = Modifier.weight(1f),
                                 onClick = {
                                     when (type) {
@@ -754,7 +755,9 @@ private fun NDateCalendarPanel(
                                     rangeStart?.year == value ||
                                     rangeEnd?.year == value ||
                                     (type == NDatePickerType.Year && year == value),
-                                disabled = isYearDisabled(value),
+                                disabled = isYearDisabled(value) ||
+                                    ((type == NDatePickerType.Year || type == NDatePickerType.YearRange) &&
+                                        isDateDisabled(LocalDate(value, 1, 1))),
                                 modifier = Modifier.weight(1f),
                                 onClick = {
                                     when (type) {
@@ -813,6 +816,7 @@ internal fun NPanelFooter(content: @Composable androidx.compose.foundation.layou
 private fun NDateActionFooter(
     actions: Set<NDatePickerAction>,
     confirmEnabled: Boolean,
+    nowEnabled: Boolean = true,
     onClear: () -> Unit,
     onNow: () -> Unit,
     onCancel: () -> Unit,
@@ -825,7 +829,7 @@ private fun NDateActionFooter(
             NPanelFooterButton(locale.date.clear, onClick = onClear)
         }
         if (NDatePickerAction.Now in actions) {
-            NPanelFooterButton(locale.date.now, onClick = onNow)
+            NPanelFooterButton(locale.date.now, enabled = nowEnabled, onClick = onNow)
         }
         if (NDatePickerAction.Cancel in actions) {
             NPanelFooterButton(locale.cancel, onClick = onCancel)
@@ -918,7 +922,7 @@ fun NDatePicker(
     var pendingDate by remember(visible) { mutableStateOf(value) }
 
     val dateDisabled: (LocalDate) -> Boolean = { date ->
-        (min != null && date < min) || (max != null && date > max) ||
+        disabled || (min != null && date < min) || (max != null && date > max) ||
             (isDateDisabled?.invoke(date) == true)
     }
     val monthDisabled: (Int, Int) -> Boolean = { year, month ->
@@ -941,7 +945,7 @@ fun NDatePicker(
 
     fun closePopup(commit: Boolean = true) {
         if (commit && updateValueOnClose && pendingDate != value) {
-            pendingDate?.let { emitValue(it) }
+            pendingDate?.takeUnless(dateDisabled)?.let { emitValue(it) }
         }
         val wasVisible = visible
         visible = false
@@ -963,7 +967,7 @@ fun NDatePicker(
             if (request != null) {
                 controller.request = null
                 if (request) {
-                    if (!visible) {
+                    if (!visible && !disabled) {
                         visible = true
                         onFocus?.invoke()
                     }
@@ -1056,8 +1060,11 @@ fun NDatePicker(
                         NScrollbar(Modifier.fillMaxSize()) {
                             Column(Modifier.fillMaxWidth()) {
                                 shortcuts { selected ->
-                                    emitValue(selected)
-                                    closePopup(commit = false)
+                                    val date = nDateNormalize(selected, effectiveType, resolvedFirstDayOfWeek)
+                                    if (!dateDisabled(date)) {
+                                        emitValue(date)
+                                        closePopup(commit = false)
+                                    }
                                 }
                             }
                         }
@@ -1107,7 +1114,8 @@ fun NDatePicker(
                     )
                     NDateActionFooter(
                         actions = resolvedActions,
-                        confirmEnabled = pendingDate != null,
+                        confirmEnabled = pendingDate?.let { !dateDisabled(it) } == true,
+                        nowEnabled = !dateDisabled(nDateNormalize(today, effectiveType, resolvedFirstDayOfWeek)),
                         onClear = {
                             emitValue(null)
                             onClear?.invoke()
@@ -1190,24 +1198,26 @@ fun NDatePicker(
     val resolvedActions = actions ?: nDateDefaultActions(NDatePickerType.Datetime)
     var visible by remember { mutableStateOf(false) }
 
-    val initialTime = value?.time ?: defaultTime ?: now.time
-    var panelYear by remember(visible) { mutableStateOf((value?.date ?: today).year) }
-    var panelMonth by remember(visible) { mutableStateOf((value?.date ?: today).month.number) }
-    var draftDate by remember(visible) { mutableStateOf(value?.date ?: today) }
-    var dateText by remember(visible) {
-        mutableStateOf(nDateFormat(draftDate, null, "yyyy-MM-dd", locale.date))
-    }
+    val seed = value?.date ?: today
+    var panelYear by remember(visible) { mutableStateOf(seed.year) }
+    var panelMonth by remember(visible) { mutableStateOf(seed.month.number) }
+    var dateText by remember(visible) { mutableStateOf(seed.toString()) }
+    val draftDate = remember(dateText) { LocalDate.Formats.ISO.parseOrNull(dateText.trim()) }
     LaunchedEffect(draftDate) {
-        dateText = nDateFormat(draftDate, null, "yyyy-MM-dd", locale.date)
-        panelYear = draftDate.year
-        panelMonth = draftDate.month.number
+        if (draftDate != null) {
+            panelYear = draftDate.year
+            panelMonth = draftDate.month.number
+        }
     }
-    var hour by remember(visible) { mutableStateOf(initialTime.hour) }
-    var minute by remember(visible) { mutableStateOf(initialTime.minute) }
-    var second by remember(visible) { mutableStateOf(initialTime.second) }
+    var draftTime by remember(visible) {
+        mutableStateOf(value?.time ?: defaultTime ?: LocalTime(now.hour, now.minute, now.second))
+    }
 
-    val draft = LocalDateTime(draftDate, LocalTime(hour, minute, second))
-    val valid = (min == null || draft >= min) && (max == null || draft <= max)
+    fun allowed(dateTime: LocalDateTime) = (min == null || dateTime >= min) &&
+        (max == null || dateTime <= max) && isDateDisabled?.invoke(dateTime.date) != true &&
+        nTimeAllowed(dateTime.time, isHourDisabled, isMinuteDisabled, isSecondDisabled)
+
+    val draft = draftDate?.let { LocalDateTime(it, draftTime) }?.takeIf(::allowed)
 
     fun emitValue(dateTime: LocalDateTime?) {
         onValueChange(dateTime)
@@ -1217,7 +1227,7 @@ fun NDatePicker(
     }
 
     fun closePopup(commitDraft: Boolean) {
-        if (commitDraft && updateValueOnClose && valid && draft != value) emitValue(draft)
+        if (commitDraft && updateValueOnClose && draft != null && draft != value) emitValue(draft)
         val wasVisible = visible
         visible = false
         if (wasVisible) onBlur?.invoke()
@@ -1247,7 +1257,7 @@ fun NDatePicker(
             if (request != null) {
                 controller.request = null
                 if (request) {
-                    if (!visible) {
+                    if (!visible && !disabled) {
                         visible = true
                         onFocus?.invoke()
                     }
@@ -1292,8 +1302,10 @@ fun NDatePicker(
                         NScrollbar(Modifier.fillMaxSize()) {
                             Column(Modifier.fillMaxWidth()) {
                                 shortcuts { selected ->
-                                    emitValue(selected)
-                                    closePopup(commitDraft = false)
+                                    if (allowed(selected)) {
+                                        emitValue(selected)
+                                        closePopup(commitDraft = false)
+                                    }
                                 }
                             }
                         }
@@ -1311,31 +1323,23 @@ fun NDatePicker(
                     ) {
                         NInput(
                             value = dateText,
-                            onValueChange = { text ->
-                                dateText = text
-                                runCatching { LocalDate.parse(text.trim()) }.getOrNull()?.let { date ->
-                                    draftDate = date
-                                }
-                            },
+                            onValueChange = { dateText = it },
                             modifier = Modifier.weight(1f),
                             placeholder = locale.date.selectDate,
                             size = NSize.Small,
                         )
                         NTimePicker(
-                            value = LocalTime(hour, minute, second),
-                            onValueChange = {
-                                if (it != null) {
-                                    hour = it.hour
-                                    minute = it.minute
-                                    second = it.second
-                                }
-                            },
+                            value = draftTime,
+                            onValueChange = { if (it != null) draftTime = it },
                             modifier = Modifier.width(118.dp),
                             size = NSize.Small,
                             format = "HH:mm:ss",
                             clearable = false,
                             showSeconds = true,
                             use12Hours = use12Hours,
+                            isHourDisabled = isHourDisabled,
+                            isMinuteDisabled = isMinuteDisabled,
+                            isSecondDisabled = isSecondDisabled,
                         )
                     }
                     NDateCalendarPanel(
@@ -1353,7 +1357,7 @@ fun NDatePicker(
                         isQuarterDisabled = quarterDisabled,
                         onYearChange = { panelYear = it },
                         onMonthChange = { panelMonth = it },
-                        onSelectDate = { draftDate = it },
+                        onSelectDate = { dateText = it.toString() },
                         onSelectMonth = { panelMonth = it },
                         onSelectYear = { panelYear = it },
                         onSelectQuarter = {},
@@ -1367,7 +1371,9 @@ fun NDatePicker(
                     )
                     NDateActionFooter(
                         actions = resolvedActions,
-                        confirmEnabled = valid,
+                        confirmEnabled = draft != null,
+                        nowEnabled = NDatePickerAction.Now !in resolvedActions ||
+                            allowed(Clock.System.now().toLocalDateTime(zone)),
                         onClear = {
                             emitValue(null)
                             onClear?.invoke()
@@ -1375,12 +1381,14 @@ fun NDatePicker(
                         },
                         onNow = {
                             val current = Clock.System.now().toLocalDateTime(zone)
-                            emitValue(current)
-                            closePopup(commitDraft = false)
+                            if (allowed(current)) {
+                                emitValue(current)
+                                closePopup(commitDraft = false)
+                            }
                         },
                         onCancel = { closePopup(commitDraft = false) },
                         onConfirm = {
-                            if (valid) {
+                            if (draft != null) {
                                 emitValue(draft)
                                 onConfirm?.invoke(draft)
                             }
@@ -1449,7 +1457,11 @@ fun NDatePicker(
     val resolvedSize = nSize(size)
     val resolvedStart = startPlaceholder ?: locale.date.startDate
     val resolvedEnd = endPlaceholder ?: locale.date.endDate
-    val resolvedActions = actions ?: nDateDefaultActions(effectiveType)
+    val resolvedActions = actions ?: if (effectiveType == NDatePickerType.Date) {
+        setOf(NDatePickerAction.Now, NDatePickerAction.Confirm)
+    } else {
+        setOf(NDatePickerAction.Cancel, NDatePickerAction.Confirm)
+    }
     var visible by remember { mutableStateOf(false) }
 
     val startSeed = value?.first ?: today
@@ -1482,16 +1494,19 @@ fun NDatePicker(
         (min != null && end < min) || (max != null && start > max)
     }
 
+    fun validRange(start: LocalDate, end: LocalDate) =
+        start <= end && !dateDisabled(start) && !dateDisabled(end)
+
+    val start = draftStart
+    val end = draftEnd
+    val range = if (start != null && end != null && validRange(start, end)) start to end else null
+
     fun emitValue(range: Pair<LocalDate, LocalDate>?) {
         onValueChange(range)
     }
 
     fun closePopup(commit: Boolean) {
-        if (commit && updateValueOnClose) {
-            val start = draftStart
-            val end = draftEnd
-            if (start != null && end != null && (start to end) != value) emitValue(start to end)
-        }
+        if (commit && updateValueOnClose && range != null && range != value) emitValue(range)
         val wasVisible = visible
         visible = false
         if (wasVisible) onBlur?.invoke()
@@ -1516,7 +1531,7 @@ fun NDatePicker(
             if (request != null) {
                 controller.request = null
                 if (request) {
-                    if (!visible) {
+                    if (!visible && !disabled) {
                         visible = true
                         onFocus?.invoke()
                     }
@@ -1526,8 +1541,6 @@ fun NDatePicker(
             }
         }
     }
-
-    val completeRange = draftStart != null && draftEnd != null
 
     Box(modifier) {
         NDateRangeTrigger(
@@ -1565,8 +1578,12 @@ fun NDatePicker(
                         NScrollbar(Modifier.fillMaxSize()) {
                             Column(Modifier.fillMaxWidth()) {
                                 shortcuts { pair ->
-                                    emitValue(pair)
-                                    closePopup(commit = false)
+                                    val start = nDateNormalize(pair.first, effectiveType, resolvedFirstDayOfWeek)
+                                    val end = nDateNormalize(pair.second, effectiveType, resolvedFirstDayOfWeek)
+                                    if (validRange(start, end)) {
+                                        emitValue(start to end)
+                                        closePopup(commit = false)
+                                    }
                                 }
                             }
                         }
@@ -1640,7 +1657,8 @@ fun NDatePicker(
                     }
                     NDateActionFooter(
                         actions = resolvedActions,
-                        confirmEnabled = completeRange,
+                        confirmEnabled = range != null,
+                        nowEnabled = !dateDisabled(nDateNormalize(today, effectiveType, resolvedFirstDayOfWeek)),
                         onClear = {
                             emitValue(null)
                             onClear?.invoke()
@@ -1653,11 +1671,9 @@ fun NDatePicker(
                         },
                         onCancel = { closePopup(commit = false) },
                         onConfirm = {
-                            val start = draftStart
-                            val end = draftEnd
-                            if (start != null && end != null) {
-                                emitValue(start to end)
-                                onConfirm?.invoke(start to end)
+                            if (range != null) {
+                                emitValue(range)
+                                onConfirm?.invoke(range)
                             }
                             closePopup(commit = false)
                         },
@@ -1712,7 +1728,6 @@ fun NDateTimeRangePicker(
     val locale = LocalNLocale.current
     val resolvedFirstDayOfWeek = nDateResolveFirstDayOfWeek(locale.date, firstDayOfWeek)
     val zone = remember { TimeZone.currentSystemDefault() }
-    val now = remember { Clock.System.now().toLocalDateTime(zone) }
     val today = remember { Clock.System.todayIn(zone) }
     val pattern = format ?: "yyyy-MM-dd HH:mm:ss"
     val resolvedSize = nSize(size)
@@ -1727,8 +1742,10 @@ fun NDateTimeRangePicker(
     var startMonth by remember(visible) { mutableStateOf(startSeedDate.month.number) }
     var endYear by remember(visible) { mutableStateOf(endSeedDate.year) }
     var endMonth by remember(visible) { mutableStateOf(endSeedDate.month.number) }
-    var startDate by remember(visible) { mutableStateOf(startSeedDate) }
-    var endDate by remember(visible) { mutableStateOf(endSeedDate) }
+    var startDateText by remember(visible) { mutableStateOf(startSeedDate.toString()) }
+    var endDateText by remember(visible) { mutableStateOf(endSeedDate.toString()) }
+    val startDate = remember(startDateText) { LocalDate.Formats.ISO.parseOrNull(startDateText.trim()) }
+    val endDate = remember(endDateText) { LocalDate.Formats.ISO.parseOrNull(endDateText.trim()) }
     var startTime by remember(visible) {
         mutableStateOf(value?.first?.time ?: defaultStartTime ?: LocalTime(0, 0))
     }
@@ -1737,30 +1754,28 @@ fun NDateTimeRangePicker(
     }
     var startSet by remember(visible) { mutableStateOf(value?.first != null) }
     var endSet by remember(visible) { mutableStateOf(value?.second != null) }
-    var selectingEnd by remember(visible) { mutableStateOf(value?.first != null && value?.second == null) }
-    var startDateText by remember(visible) {
-        mutableStateOf(nDateFormat(startDate, null, "yyyy-MM-dd", locale.date))
-    }
-    var endDateText by remember(visible) {
-        mutableStateOf(nDateFormat(endDate, null, "yyyy-MM-dd", locale.date))
-    }
     LaunchedEffect(startDate) {
-        startDateText = nDateFormat(startDate, null, "yyyy-MM-dd", locale.date)
-        startYear = startDate.year
-        startMonth = startDate.month.number
+        if (startDate != null) {
+            startYear = startDate.year
+            startMonth = startDate.month.number
+        }
     }
     LaunchedEffect(endDate) {
-        endDateText = nDateFormat(endDate, null, "yyyy-MM-dd", locale.date)
-        endYear = endDate.year
-        endMonth = endDate.month.number
+        if (endDate != null) {
+            endYear = endDate.year
+            endMonth = endDate.month.number
+        }
     }
 
-    val startDateTime = LocalDateTime(startDate, startTime)
-    val endDateTime = LocalDateTime(endDate, endTime)
-    val validRange = startSet && endSet &&
-        (min == null || startDateTime >= min) &&
-        (max == null || endDateTime <= max) &&
-        startDateTime <= endDateTime
+    fun allowed(dateTime: LocalDateTime) = (min == null || dateTime >= min) &&
+        (max == null || dateTime <= max) && isDateDisabled?.invoke(dateTime.date) != true &&
+        nTimeAllowed(dateTime.time, isHourDisabled, isMinuteDisabled, isSecondDisabled)
+
+    val range = if (startSet && endSet && startDate != null && endDate != null) {
+        val start = LocalDateTime(startDate, startTime)
+        val end = LocalDateTime(endDate, endTime)
+        if (start <= end && allowed(start) && allowed(end)) start to end else null
+    } else null
 
     val dateDisabled: (LocalDate) -> Boolean = { date ->
         (min != null && date < min.date) || (max != null && date > max.date) ||
@@ -1785,33 +1800,27 @@ fun NDateTimeRangePicker(
     }
 
     fun closePopup(commit: Boolean) {
-        if (commit && updateValueOnClose && validRange &&
-            (startDateTime to endDateTime) != value
-        ) {
-            emitValue(startDateTime to endDateTime)
-        }
+        if (commit && updateValueOnClose && range != null && range != value) emitValue(range)
         val wasVisible = visible
         visible = false
         if (wasVisible) onBlur?.invoke()
     }
 
     fun selectDate(date: LocalDate) {
-        if (!selectingEnd || (startSet && endSet)) {
-            startDate = date
+        if (!startSet || startDate == null || (endSet && endDate != null)) {
+            startDateText = date.toString()
             startSet = true
             endSet = false
-            selectingEnd = true
         } else {
-            endDate = date
             endSet = true
-            selectingEnd = false
-            if (LocalDateTime(endDate, endTime) < LocalDateTime(startDate, startTime)) {
-                val oldDate = startDate
-                val oldTime = startTime
-                startDate = endDate
+            if (LocalDateTime(date, endTime) < LocalDateTime(startDate, startTime)) {
+                val oldStartTime = startTime
+                startDateText = date.toString()
                 startTime = endTime
-                endDate = oldDate
-                endTime = oldTime
+                endDateText = startDate.toString()
+                endTime = oldStartTime
+            } else {
+                endDateText = date.toString()
             }
         }
     }
@@ -1822,7 +1831,7 @@ fun NDateTimeRangePicker(
             if (request != null) {
                 controller.request = null
                 if (request) {
-                    if (!visible) {
+                    if (!visible && !disabled) {
                         visible = true
                         onFocus?.invoke()
                     }
@@ -1868,8 +1877,10 @@ fun NDateTimeRangePicker(
                         NScrollbar(Modifier.fillMaxSize()) {
                             Column(Modifier.fillMaxWidth()) {
                                 shortcuts { pair ->
-                                    emitValue(pair)
-                                    closePopup(commit = false)
+                                    if (pair.first <= pair.second && allowed(pair.first) && allowed(pair.second)) {
+                                        emitValue(pair)
+                                        closePopup(commit = false)
+                                    }
                                 }
                             }
                         }
@@ -1889,12 +1900,7 @@ fun NDateTimeRangePicker(
                             value = startDateText,
                             onValueChange = { text ->
                                 startDateText = text
-                                runCatching { LocalDate.parse(text.trim()) }.getOrNull()?.let { date ->
-                                    startDate = date
-                                    startYear = date.year
-                                    startMonth = date.month.number
-                                    startSet = true
-                                }
+                                startSet = true
                             },
                             modifier = Modifier.weight(1f),
                             placeholder = locale.date.startDate,
@@ -1914,17 +1920,15 @@ fun NDateTimeRangePicker(
                             clearable = false,
                             showSeconds = true,
                             use12Hours = use12Hours,
+                            isHourDisabled = isHourDisabled,
+                            isMinuteDisabled = isMinuteDisabled,
+                            isSecondDisabled = isSecondDisabled,
                         )
                         NInput(
                             value = endDateText,
                             onValueChange = { text ->
                                 endDateText = text
-                                runCatching { LocalDate.parse(text.trim()) }.getOrNull()?.let { date ->
-                                    endDate = date
-                                    endYear = date.year
-                                    endMonth = date.month.number
-                                    endSet = true
-                                }
+                                endSet = true
                             },
                             modifier = Modifier.weight(1f),
                             placeholder = locale.date.endDate,
@@ -1944,6 +1948,9 @@ fun NDateTimeRangePicker(
                             clearable = false,
                             showSeconds = true,
                             use12Hours = use12Hours,
+                            isHourDisabled = isHourDisabled,
+                            isMinuteDisabled = isMinuteDisabled,
+                            isSecondDisabled = isSecondDisabled,
                         )
                     }
                     Row(Modifier.padding(horizontal = 12.dp)) {
@@ -2003,7 +2010,9 @@ fun NDateTimeRangePicker(
                     }
                     NDateActionFooter(
                         actions = resolvedActions,
-                        confirmEnabled = validRange,
+                        confirmEnabled = range != null,
+                        nowEnabled = NDatePickerAction.Now !in resolvedActions ||
+                            allowed(Clock.System.now().toLocalDateTime(zone)),
                         onClear = {
                             emitValue(null)
                             onClear?.invoke()
@@ -2011,15 +2020,16 @@ fun NDateTimeRangePicker(
                         },
                         onNow = {
                             val current = Clock.System.now().toLocalDateTime(zone)
-                            emitValue(current to current)
-                            closePopup(commit = false)
+                            if (allowed(current)) {
+                                emitValue(current to current)
+                                closePopup(commit = false)
+                            }
                         },
                         onCancel = { closePopup(commit = false) },
                         onConfirm = {
-                            if (validRange) {
-                                val pair = startDateTime to endDateTime
-                                emitValue(pair)
-                                onConfirm?.invoke(pair)
+                            if (range != null) {
+                                emitValue(range)
+                                onConfirm?.invoke(range)
                             }
                             closePopup(commit = false)
                         },

@@ -69,6 +69,14 @@ private fun nTimeValues(step: Int, count: Int): List<Int> {
 
 private fun nTimePad(value: Int): String = value.toString().padStart(2, '0')
 
+internal fun nTimeAllowed(
+    time: LocalTime,
+    isHourDisabled: ((Int) -> Boolean)?,
+    isMinuteDisabled: ((Int) -> Boolean)?,
+    isSecondDisabled: ((Int) -> Boolean)?,
+): Boolean = isHourDisabled?.invoke(time.hour) != true &&
+    isMinuteDisabled?.invoke(time.minute) != true && isSecondDisabled?.invoke(time.second) != true
+
 @Composable
 private fun NTimeColumn(
     values: List<Int>,
@@ -163,32 +171,27 @@ internal fun NTimeColumns(
     onSecondChange: (Int) -> Unit,
 ) {
     val locale = LocalNLocale.current
-    val hours24 = nTimeValues(hourStep, 24)
-    val hours12 = hours24.map { ((it + 11) % 12) + 1 }.distinct()
+    val hours = nTimeValues(hourStep, 24)
     val minutes = nTimeValues(minuteStep, 60)
     val seconds = nTimeValues(secondStep, 60)
-    val displayHour = if (hour % 12 == 0) 12 else hour % 12
     val isPm = hour >= 12
+
+    fun hourForPeriod(period: Int): Int? {
+        val target = hour % 12 + period * 12
+        if (target in hours) return target.takeUnless(isHourDisabled)
+        return hours.firstOrNull { it / 12 == period && !isHourDisabled(it) }
+    }
 
     Row(modifier, verticalAlignment = Alignment.Top) {
         NTimeColumn(
-            values = if (use12Hours) hours12 else hours24,
-            selected = if (use12Hours) displayHour else hour,
-            label = { if (use12Hours) it.toString() else nTimePad(it) },
+            values = if (use12Hours) hours.filter { (it >= 12) == isPm } else hours,
+            selected = hour,
+            label = { if (use12Hours) ((it + 11) % 12 + 1).toString() else nTimePad(it) },
             enabled = enabled,
-            isDisabled = { value ->
-                val actual = if (use12Hours) (value % 12) + if (isPm) 12 else 0 else value
-                isHourDisabled(actual)
-            },
+            isDisabled = isHourDisabled,
             height = columnHeight,
             width = 48.dp,
-            onSelect = { value ->
-                if (use12Hours) {
-                    onHourChange((value % 12) + if (isPm) 12 else 0)
-                } else {
-                    onHourChange(value)
-                }
-            },
+            onSelect = onHourChange,
         )
         NTimeDivider(columnHeight)
         NTimeColumn(
@@ -221,13 +224,10 @@ internal fun NTimeColumns(
                 selected = if (isPm) 1 else 0,
                 label = { if (it == 0) locale.date.am else locale.date.pm },
                 enabled = enabled,
-                isDisabled = { false },
+                isDisabled = { hourForPeriod(it) == null },
                 height = columnHeight,
                 width = 50.dp,
-                onSelect = { marker ->
-                    val base = hour % 12
-                    onHourChange(base + if (marker == 1) 12 else 0)
-                },
+                onSelect = { period -> hourForPeriod(period)?.let(onHourChange) },
             )
         }
     }
@@ -242,6 +242,8 @@ private fun NTimeDivider(height: Dp) {
 @Composable
 private fun NTimeActions(
     actions: Set<NTimePickerAction>,
+    confirmEnabled: Boolean,
+    nowEnabled: Boolean,
     onClear: () -> Unit,
     onNow: () -> Unit,
     onConfirm: () -> Unit,
@@ -253,10 +255,10 @@ private fun NTimeActions(
             NPanelFooterButton(locale.date.clear, onClick = onClear)
         }
         if (NTimePickerAction.Now in actions) {
-            NPanelFooterButton(locale.date.now, onClick = onNow)
+            NPanelFooterButton(locale.date.now, enabled = nowEnabled, onClick = onNow)
         }
         if (NTimePickerAction.Confirm in actions) {
-            NPanelFooterButton(locale.confirm, primary = true, onClick = onConfirm)
+            NPanelFooterButton(locale.confirm, enabled = confirmEnabled, primary = true, onClick = onConfirm)
         }
     }
 }
@@ -303,10 +305,12 @@ fun NTimePicker(
     val resolvedSize = nSize(size)
     val resolvedActions = actions ?: setOf(NTimePickerAction.Now, NTimePickerAction.Confirm)
     var visible by remember { mutableStateOf(false) }
-    val initialNow = remember(zone) { Clock.System.now().toLocalDateTime(zone).time }
-    var hour by remember(visible) { mutableStateOf(value?.hour ?: initialNow.hour) }
-    var minute by remember(visible) { mutableStateOf(value?.minute ?: initialNow.minute) }
-    var second by remember(visible) { mutableStateOf(value?.second ?: initialNow.second) }
+    var draft by remember(visible, value, zone) {
+        val seed = value ?: Clock.System.now().toLocalDateTime(zone).let { LocalTime(it.hour, it.minute, it.second) }
+        mutableStateOf(seed)
+    }
+
+    fun allowed(time: LocalTime) = nTimeAllowed(time, isHourDisabled, isMinuteDisabled, isSecondDisabled)
 
     fun formatted(time: LocalTime?): String? =
         time?.let { nDateFormat(null, it, pattern, locale.date) }
@@ -314,6 +318,11 @@ fun NTimePicker(
     fun emitValue(time: LocalTime?) {
         onValueChange(time)
         onFormattedValueChange?.invoke(formatted(time))
+    }
+
+    fun selectTime(time: LocalTime) {
+        draft = time
+        if (allowed(time)) emitValue(time)
     }
 
     fun closePopup() {
@@ -328,7 +337,7 @@ fun NTimePicker(
             if (request != null) {
                 controller.request = null
                 if (request) {
-                    if (!visible) {
+                    if (!visible && !disabled) {
                         visible = true
                         onFocus?.invoke()
                     }
@@ -370,9 +379,9 @@ fun NTimePicker(
                 if (use12Hours) 51.dp else 0.dp
             Column(Modifier.padding(12.dp).width(timeWidth)) {
                 NTimeColumns(
-                    hour = hour,
-                    minute = minute,
-                    second = second,
+                    hour = draft.hour,
+                    minute = draft.minute,
+                    second = draft.second,
                     hourStep = hourStep,
                     minuteStep = minuteStep,
                     secondStep = secondStep,
@@ -382,21 +391,15 @@ fun NTimePicker(
                     isHourDisabled = isHourDisabled ?: { false },
                     isMinuteDisabled = isMinuteDisabled ?: { false },
                     isSecondDisabled = isSecondDisabled ?: { false },
-                    onHourChange = {
-                        hour = it
-                        emitValue(LocalTime(hour, minute, second))
-                    },
-                    onMinuteChange = {
-                        minute = it
-                        emitValue(LocalTime(hour, minute, second))
-                    },
-                    onSecondChange = {
-                        second = it
-                        emitValue(LocalTime(hour, minute, second))
-                    },
+                    onHourChange = { selectTime(LocalTime(it, draft.minute, draft.second, draft.nanosecond)) },
+                    onMinuteChange = { selectTime(LocalTime(draft.hour, it, draft.second, draft.nanosecond)) },
+                    onSecondChange = { selectTime(LocalTime(draft.hour, draft.minute, it, draft.nanosecond)) },
                 )
                 NTimeActions(
                     actions = resolvedActions,
+                    confirmEnabled = allowed(draft),
+                    nowEnabled = NTimePickerAction.Now !in resolvedActions ||
+                        allowed(Clock.System.now().toLocalDateTime(zone).time),
                     onClear = {
                         emitValue(null)
                         onClear?.invoke()
@@ -404,17 +407,17 @@ fun NTimePicker(
                     },
                     onNow = {
                         val current = Clock.System.now().toLocalDateTime(zone).time
-                        hour = current.hour
-                        minute = current.minute
-                        second = current.second
-                        emitValue(current)
-                        closePopup()
+                        if (allowed(current)) {
+                            emitValue(current)
+                            closePopup()
+                        }
                     },
                     onConfirm = {
-                        val time = LocalTime(hour, minute, second)
-                        emitValue(time)
-                        onConfirm?.invoke(time)
-                        closePopup()
+                        if (allowed(draft)) {
+                            emitValue(draft)
+                            onConfirm?.invoke(draft)
+                            closePopup()
+                        }
                     },
                 )
             }

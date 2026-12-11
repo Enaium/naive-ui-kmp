@@ -340,10 +340,21 @@ private fun dataTableLayout(
     )
 }
 
+private fun compareLongToNumber(value: Long, other: Number): Int {
+    if (other is Long) return value.compareTo(other)
+    val number = other.toDouble()
+    val comparison = value.toDouble().compareTo(number)
+    if (comparison != 0) return comparison
+    // Long.MAX_VALUE rounds up to 2^63 as a Double, beyond the Long range.
+    return if (number == Long.MAX_VALUE.toDouble()) -1 else value.compareTo(number.toLong())
+}
+
 private fun compareTableCellValues(a: Any?, b: Any?): Int = when {
     a === b -> 0
     a == null -> -1
     b == null -> 1
+    a is Long && b is Number -> compareLongToNumber(a, b)
+    b is Long && a is Number -> 0.compareTo(compareLongToNumber(b, a))
     a is Number && b is Number -> a.toDouble().compareTo(b.toDouble())
     a is Boolean && b is Boolean -> a.compareTo(b)
     else -> a.toString().compareTo(b.toString())
@@ -576,7 +587,7 @@ fun NDataTable(
                 val column = columnByKey[key]
                 result = column?.sortComparator?.invoke(a, b)
                     ?: compareTableCellValues(a[key], b[key])
-                if (order == NDataTableSortOrder.Descend) result = -result
+                if (order == NDataTableSortOrder.Descend) result = 0.compareTo(result)
                 if (result != 0) break
             }
             result
@@ -585,33 +596,32 @@ fun NDataTable(
     val pageCount = if (pagination == null) {
         1
     } else {
-        val count = pagination.itemCount ?: sortedTopRows.size
-        ((count + pageSize - 1) / pageSize).coerceAtLeast(1)
+        val count = if (remote) pagination.itemCount ?: data.size else sortedTopRows.size
+        (count.coerceAtLeast(1) - 1) / pageSize + 1
     }
-    LaunchedEffect(pageCount) {
-        if (page > pageCount) {
-            page = pageCount
-            onPageChange?.invoke(pageCount)
+    var previousFilters by remember { mutableStateOf(activeFilters) }
+    val currentPage = if (activeFilters != previousFilters &&
+        paginationBehaviorOnFilter == NDataTablePaginationBehavior.First
+    ) {
+        1
+    } else {
+        page.coerceAtMost(pageCount)
+    }
+    LaunchedEffect(page, currentPage, activeFilters) {
+        previousFilters = activeFilters
+        if (page != currentPage) {
+            page = currentPage
+            onPageChange?.invoke(currentPage)
         }
     }
     val pageRows = if (pagination == null || remote) {
         sortedTopRows
     } else {
-        sortedTopRows.drop((page - 1) * pageSize).take(pageSize)
+        val start = (currentPage - 1) * pageSize
+        sortedTopRows.subList(start, start + minOf(pageSize, sortedTopRows.size - start))
     }
     LaunchedEffect(sortedTopRows) {
         onDisplayedRowsChange?.invoke(sortedTopRows)
-    }
-
-    var previousFilters by remember { mutableStateOf(activeFilters) }
-    LaunchedEffect(activeFilters) {
-        if (activeFilters != previousFilters) {
-            previousFilters = activeFilters
-            if (paginationBehaviorOnFilter == NDataTablePaginationBehavior.First) {
-                page = 1
-                onPageChange?.invoke(1)
-            }
-        }
     }
 
     val selectionWidth = metrics.selectionWidth + if (selectionOptions.isNotEmpty()) 18.dp else 0.dp
@@ -626,12 +636,6 @@ fun NDataTable(
     )
     val horizontalState = rememberScrollState()
     val dividerColor = if (singleLine) null else colors.divider
-    val selectionPageKeys = pageRows
-        .filter { selectable?.invoke(it) != false }
-        .map(rowKey)
-    val allChecked = selectionPageKeys.isNotEmpty() && selectionPageKeys.all { it in checkedRowKeys }
-    val someChecked = !allChecked && selectionPageKeys.any { it in checkedRowKeys }
-
     val displayRows = buildDisplayRows(
         topRows = pageRows,
         tree = treeMode,
@@ -645,6 +649,13 @@ fun NDataTable(
         expandedKeys = expandedKeys,
         loadingKeys = loadingKeys.filterValues { it }.keys.toSet(),
     )
+    val selectionPageKeys = if (selectionMode == NTableSelectionMode.Multiple) {
+        displayRows.mapNotNull { if (selectable?.invoke(it.row) != false) it.key else null }
+    } else {
+        emptyList()
+    }
+    val allChecked = selectionPageKeys.isNotEmpty() && selectionPageKeys.all { it in checkedRowKeys }
+    val someChecked = !allChecked && selectionPageKeys.any { it in checkedRowKeys }
     val mergeMode = leafColumns.any { it.colSpan != null || it.rowSpan != null } &&
         selectionMode == NTableSelectionMode.None &&
         !hasExpandColumn &&
@@ -725,20 +736,12 @@ fun NDataTable(
         }
     }
 
-    fun applyFilters(next: Map<String, Set<String>>) {
-        onFilterChange?.invoke(next)
-        if (filters == null) internalFilters = next
-        if (paginationBehaviorOnFilter == NDataTablePaginationBehavior.First) {
-            page = 1
-            onPageChange?.invoke(1)
-        }
-    }
-
     fun setFilterValues(column: NDataTableColumn, values: Set<String>) {
         val next = LinkedHashMap<String, Set<String>>()
         next.putAll(activeFilters)
         if (values.isEmpty()) next.remove(column.key) else next[column.key] = values
-        applyFilters(next)
+        onFilterChange?.invoke(next)
+        if (filters == null) internalFilters = next
     }
 
     fun handleFilter(column: NDataTableColumn, value: String) {
@@ -753,10 +756,15 @@ fun NDataTable(
 
     fun handleSort(column: NDataTableColumn) {
         if (!column.sortable) return
-        val nextOrder = column.nextSortOrder?.invoke(activeSorters[column.key]) ?: when (activeSorters[column.key]) {
-            null -> NDataTableSortOrder.Ascend
-            NDataTableSortOrder.Ascend -> NDataTableSortOrder.Descend
-            NDataTableSortOrder.Descend -> null
+        val currentOrder = activeSorters[column.key]
+        val nextOrder = if (column.nextSortOrder != null) {
+            column.nextSortOrder(currentOrder)
+        } else {
+            when (currentOrder) {
+                null -> NDataTableSortOrder.Ascend
+                NDataTableSortOrder.Ascend -> NDataTableSortOrder.Descend
+                NDataTableSortOrder.Descend -> null
+            }
         }
         val next = LinkedHashMap<String, NDataTableSortOrder>()
         next.putAll(activeSorters)
@@ -1456,7 +1464,7 @@ fun NDataTable(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     NPagination(
-                        page = page,
+                        page = currentPage,
                         pageCount = pageCount,
                         onPageChange = {
                             page = it

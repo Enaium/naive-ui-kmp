@@ -92,7 +92,7 @@ fun rememberNPressInteraction(
     source: MutableInteractionSource,
     minimumMillis: Long = 200L,
 ): Boolean {
-    var pressed by mutableStateOf(false)
+    var pressed by remember(source, minimumMillis) { mutableStateOf(false) }
     LaunchedEffect(source, minimumMillis) {
         var hideJob: Job? = null
         source.interactions.collect { interaction ->
@@ -352,13 +352,11 @@ fun Modifier.nClickable(
     interactionSource: MutableInteractionSource,
     enabled: Boolean = true,
     onClick: () -> Unit,
-): Modifier = this.then(
-    this.clickable(
-        interactionSource = interactionSource,
-        indication = null,
-        enabled = enabled,
-        onClick = onClick,
-    ),
+): Modifier = clickable(
+    interactionSource = interactionSource,
+    indication = null,
+    enabled = enabled,
+    onClick = onClick,
 )
 
 /**

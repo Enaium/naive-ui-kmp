@@ -92,6 +92,84 @@ class NDataTableDisplayTest {
     }
 
     @Test
+    fun numericSortPreservesDistinctLongsAmongFloatingPointValues() = runComposeUiTest {
+        val nanos = 1_700_000_000_000_000_000L
+        val rows = listOf(
+            nRow("key" to "latest", "time" to nanos + 1),
+            nRow("key" to "middle", "time" to nanos.toDouble()),
+            nRow("key" to "earliest", "time" to nanos - 1),
+        )
+        var displayed = emptyList<NTableRow>()
+        setNContent {
+            NDataTable(
+                columns = listOf(NDataTableColumn("time", "Time", sortable = true)),
+                data = rows,
+                onDisplayedRowsChange = { displayed = it },
+            )
+        }
+        onNodeWithText("Time").performClick()
+        runOnIdle { assertEquals(listOf("earliest", "middle", "latest"), displayed.map { it["key"] }) }
+        onNodeWithText("Time").performClick()
+        runOnIdle { assertEquals(listOf("latest", "middle", "earliest"), displayed.map { it["key"] }) }
+    }
+
+    @Test
+    fun customSortCycleCanClearAnAscendingSort() = runComposeUiTest {
+        val rows = people().reversed()
+        var sorters by mutableStateOf(mapOf("age" to NDataTableSortOrder.Ascend))
+        setNContent {
+            NDataTable(
+                columns = listOf(
+                    NDataTableColumn("name", "Name"),
+                    NDataTableColumn(
+                        key = "age",
+                        title = "Age",
+                        sortable = true,
+                        nextSortOrder = { order -> if (order == null) NDataTableSortOrder.Ascend else null },
+                    ),
+                ),
+                data = rows,
+                sorters = sorters,
+                onSorterChange = { sorters = it },
+                pagination = NDataTablePagination(pageSize = 1),
+            )
+        }
+        onNodeWithText("Age").performClick()
+        runOnIdle { assertEquals(emptyMap<String, NDataTableSortOrder>(), sorters) }
+        onNodeWithText("Bob").assertExists()
+        onNodeWithText("Alice").assertDoesNotExist()
+    }
+
+    @Test
+    fun descendingSortHandlesFullComparatorResultRange() = runComposeUiTest {
+        setNContent {
+            NDataTable(
+                columns = listOf(
+                    NDataTableColumn("name", "Name"),
+                    NDataTableColumn(
+                        key = "age",
+                        title = "Age",
+                        sortable = true,
+                        sortComparator = { a, b ->
+                            val comparison = (a["age"] as Int).compareTo(b["age"] as Int)
+                            when {
+                                comparison < 0 -> Int.MIN_VALUE
+                                comparison > 0 -> Int.MAX_VALUE
+                                else -> 0
+                            }
+                        },
+                    ),
+                ),
+                data = people(),
+                sorters = mapOf("age" to NDataTableSortOrder.Descend),
+                pagination = NDataTablePagination(pageSize = 1),
+            )
+        }
+        onNodeWithText("Alice").assertExists()
+        onNodeWithText("Bob").assertDoesNotExist()
+    }
+
+    @Test
     fun multipleSelectionTogglesRowKeys() = runComposeUiTest {
         var checked by mutableStateOf(emptySet<String>())
         setNContent {
@@ -143,6 +221,43 @@ class NDataTableDisplayTest {
     }
 
     @Test
+    fun controlledFilterResetsPageOnlyAfterAcceptance() = runComposeUiTest {
+        var filters by mutableStateOf(emptyMap<String, Set<String>>())
+        var requested = emptyMap<String, Set<String>>()
+        val pages = mutableListOf<Int>()
+        setNContent {
+            NDataTable(
+                columns = listOf(
+                    NDataTableColumn("name", "Name"),
+                    NDataTableColumn(
+                        key = "city",
+                        title = "City",
+                        filterIcon = { NText("F") },
+                        filterOptions = listOf(NDataTableFilterOption("New York", "NY")),
+                    ),
+                ),
+                data = people(),
+                filters = filters,
+                onFilterChange = { requested = it },
+                pagination = NDataTablePagination(page = 2, pageSize = 1),
+                paginationBehaviorOnFilter = NDataTablePaginationBehavior.First,
+                onPageChange = { pages += it },
+            )
+        }
+        onNodeWithText("F").performClick()
+        onNodeWithText("New York").performClick()
+        onNodeWithText("Bob").assertExists()
+        runOnIdle {
+            assertTrue(pages.isEmpty())
+            assertEquals(mapOf("city" to setOf("NY")), requested)
+            filters = requested
+        }
+        onNodeWithText("Alice").assertExists()
+        onNodeWithText("Bob").assertDoesNotExist()
+        runOnIdle { assertEquals(listOf(1), pages) }
+    }
+
+    @Test
     fun emptyTableShowsDescription() = runComposeUiTest {
         setNContent {
             NDataTable(columns = columns(), data = emptyList())
@@ -184,6 +299,23 @@ class NDataTableDisplayTest {
     }
 
     @Test
+    fun remotePaginationRetainsPageForLargeItemCount() = runComposeUiTest {
+        val pages = mutableListOf<Int>()
+        setNContent {
+            NDataTable(
+                columns = columns(),
+                data = people(),
+                pagination = NDataTablePagination(page = 2, pageSize = 100, itemCount = Int.MAX_VALUE),
+                remote = true,
+                onPageChange = { pages += it },
+            )
+        }
+        onNodeWithText("21474837").assertExists()
+        onNodeWithText("Bob").assertExists()
+        runOnIdle { assertTrue(pages.isEmpty()) }
+    }
+
+    @Test
     fun treeRowsExpandWithDefaultExpandAll() = runComposeUiTest {
         val data = listOf(
             NTableRow(
@@ -207,6 +339,38 @@ class NDataTableDisplayTest {
         onNodeWithText("Parent").assertExists()
         onNodeWithText("Child One").assertExists()
         onNodeWithText("Child Two").assertExists()
+    }
+
+    @Test
+    fun selectAllIncludesSelectableExpandedRowsOnCurrentPage() = runComposeUiTest {
+        val data = listOf(
+            nRow(
+                "id" to "parent",
+                "name" to "Parent",
+                "children" to listOf(
+                    nRow("id" to "child", "name" to "Child"),
+                    nRow("id" to "disabled", "name" to "Disabled"),
+                ),
+            ),
+            nRow("id" to "other", "name" to "Other"),
+        )
+        var checked by mutableStateOf(setOf("other"))
+        setNContent {
+            NDataTable(
+                columns = listOf(NDataTableColumn("name", "Name")),
+                data = data,
+                defaultExpandAll = true,
+                selectionMode = NTableSelectionMode.Multiple,
+                selectable = { it["id"] != "disabled" },
+                checkedRowKeys = checked,
+                onCheckedRowKeysChange = { checked = it },
+                pagination = NDataTablePagination(pageSize = 1),
+            )
+        }
+        onAllNodes(isToggleable())[0].performClick()
+        runOnIdle { assertEquals(setOf("other", "parent", "child"), checked) }
+        onAllNodes(isToggleable())[0].performClick()
+        runOnIdle { assertEquals(setOf("other"), checked) }
     }
 
     @Test

@@ -35,27 +35,23 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.ParentDataModifier
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 import cn.enaium.naiveui.icons.NIcon
 import cn.enaium.naiveui.icons.NIcons
 import cn.enaium.naiveui.internal.LocalNContentColor
 import cn.enaium.naiveui.internal.NScrollbar as InternalNScrollbar
 import cn.enaium.naiveui.internal.nBorder
-import cn.enaium.naiveui.internal.nShadow
 import cn.enaium.naiveui.internal.nBottomBorder
 import cn.enaium.naiveui.internal.nClickable
 import cn.enaium.naiveui.internal.nLeftBorder
@@ -300,6 +296,8 @@ fun NLayoutSider(
 ) {
     val theme = LocalNTheme.current
     val placement = LocalNLayoutSiderPlacement.current
+    val atStart = placement == NLayoutSiderPlacement.Left
+    val onLeft = atStart == (LocalLayoutDirection.current == LayoutDirection.Ltr)
     val targetWidth = if (collapsed) collapsedWidth else width
     val animatedWidth by animateDpAsState(
         targetValue = targetWidth,
@@ -346,7 +344,7 @@ fun NLayoutSider(
                 .background(background)
                 .then(
                     if (bordered) {
-                        if (placement == NLayoutSiderPlacement.Left) {
+                        if (onLeft) {
                             Modifier.nRightBorder(theme.colors.divider)
                         } else {
                             Modifier.nLeftBorder(theme.colors.divider)
@@ -369,12 +367,7 @@ fun NLayoutSider(
                 }
             }
             if (showTrigger) {
-                val triggerAlignment = if (placement == NLayoutSiderPlacement.Left) {
-                    Alignment.CenterEnd
-                } else {
-                    Alignment.CenterStart
-                }
-                val triggerOffset = if (placement == NLayoutSiderPlacement.Left) 11.dp else (-11).dp
+                val triggerAlignment = if (atStart) Alignment.CenterEnd else Alignment.CenterStart
                 if (triggerStyle == NLayoutSiderTrigger.Bar) {
                     val barInteraction = remember { MutableInteractionSource() }
                     val barHovered by barInteraction.collectIsHoveredAsState()
@@ -388,45 +381,30 @@ fun NLayoutSider(
                             .nClickable(barInteraction) { onCollapsedChange(!collapsed) },
                     )
                 } else {
-                    val density = LocalDensity.current
+                    val radius = 11.dp
                     val triggerRotation by animateFloatAsState(
-                        targetValue = if (placement == NLayoutSiderPlacement.Left) {
-                            if (collapsed) 0f else 180f
-                        } else {
-                            if (collapsed) 180f else 0f
-                        },
+                        targetValue = if (onLeft == collapsed) 0f else 180f,
                         animationSpec = tween(200, easing = EaseInOut),
                         label = "n-layout-sider-trigger-rotation",
                     )
-                    Popup(
-                        alignment = triggerAlignment,
-                        offset = IntOffset(with(density) { triggerOffset.roundToPx() }, 0),
-                        onDismissRequest = {},
-                        properties = PopupProperties(
-                            focusable = false,
-                            dismissOnBackPress = false,
-                            dismissOnClickOutside = false,
-                        ),
+                    Box(
+                        Modifier
+                            .align(triggerAlignment)
+                            .offset(x = if (atStart) radius else -radius)
+                            .size(radius * 2)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                            .nBorder(theme.colors.border, 1.dp, radius)
+                            .hoverable(interaction)
+                            .nClickable(interaction) { onCollapsedChange(!collapsed) },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            Modifier
-                                .size(22.dp)
-                                .clip(CircleShape)
-                                .background(Color.White)
-                                .nBorder(theme.colors.border, 1.dp, 11.dp)
-                                .hoverable(interaction)
-                                .nClickable(interaction) { onCollapsedChange(!collapsed) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            NIcon(
-                                NIcons.ChevronRight,
-                                modifier = Modifier.graphicsLayer {
-                                    rotationZ = triggerRotation
-                                },
-                                size = 14.dp,
-                                color = theme.colors.text2,
-                            )
-                        }
+                        NIcon(
+                            NIcons.ChevronRight,
+                            modifier = Modifier.graphicsLayer { rotationZ = triggerRotation },
+                            size = 14.dp,
+                            color = if (theme.isDark) theme.colors.base else theme.colors.text2,
+                        )
                     }
                 }
             }

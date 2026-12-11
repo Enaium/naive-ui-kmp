@@ -227,7 +227,7 @@ fun NDiscreteApiHost(
 ) {
     val theme = LocalNTheme.current
     val bar = api.loadingBar
-    LaunchedEffect(bar.finishing) {
+    LaunchedEffect(bar, bar.finishing) {
         if (bar.finishing) {
             delay(350)
             bar.hide()
@@ -262,7 +262,7 @@ fun NDiscreteApiHost(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             api.message.messages.forEach { message ->
-                key(message.id) {
+                key(message) {
                     NDiscreteMessageView(message) { api.message.remove(message.id) }
                 }
             }
@@ -275,7 +275,7 @@ fun NDiscreteApiHost(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             api.notification.notifications.forEach { notification ->
-                key(notification.id) {
+                key(notification) {
                     NDiscreteNotificationView(notification) {
                         api.notification.remove(notification.id)
                     }

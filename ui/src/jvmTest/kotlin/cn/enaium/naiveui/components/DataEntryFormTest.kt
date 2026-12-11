@@ -120,6 +120,37 @@ class DataEntryFormTest {
     }
 
     @Test
+    fun formChecksNumericBoundsWithoutTruncation() = runComposeUiTest {
+        val state = NFormState()
+        val model = mapOf(
+            "below" to -1.5, "above" to 1.5, "large" to (1L shl 32), "nan" to Double.NaN,
+            "lowerBound" to -1, "upperBound" to 1L, "inside" to 0.75,
+        )
+        val bounds = NFormRule(type = NFormRuleType.Number, min = -1, max = 1)
+        setNContent { NForm(model, rules = model.keys.associateWith { listOf(bounds) }, state = state) {} }
+        runOnIdle {
+            assertFalse(state.validate())
+            assertEquals(setOf("below", "above", "large", "nan"), state.errors.keys)
+        }
+    }
+
+    @Test
+    fun formChecksRequiredArraysAndArrayLength() = runComposeUiTest {
+        val state = NFormState()
+        val model = mapOf(
+            "empty" to emptyArray<String>(), "short" to arrayOf("a"),
+            "long" to arrayOf("a", "b", "c"), "valid" to arrayOf("a", "b"),
+        )
+        val rule = NFormRule(type = NFormRuleType.Array, required = true, min = 2, max = 2)
+        setNContent { NForm(model, rules = model.keys.associateWith { listOf(rule) }, state = state) {} }
+        runOnIdle {
+            assertFalse(state.validate())
+            assertEquals(setOf("empty", "short", "long"), state.errors.keys)
+            assertEquals("This field is required", state.errorOf("empty"))
+        }
+    }
+
+    @Test
     fun formWarningRuleDoesNotRaiseError() = runComposeUiTest {
         val state = NFormState()
         var model by mutableStateOf(mapOf<String, Any?>("name" to ""))

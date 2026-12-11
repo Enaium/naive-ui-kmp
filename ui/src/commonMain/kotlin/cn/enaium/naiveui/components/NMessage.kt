@@ -245,7 +245,10 @@ fun NMessageProvider(
         NMessageApi(
             show = { spec ->
                 val id = nextId++
-                if (max > 0 && entries.size >= max) entries.removeAt(0)
+                while (max > 0 && entries.size >= max) {
+                    val leaving = entries.indexOfFirst { !it.visible.value }
+                    entries.removeAt(if (leaving >= 0) leaving else 0)
+                }
                 val textState = mutableStateOf(spec.text)
                 val typeState = mutableStateOf(spec.type)
                 val entry = NMessageEntry(id, spec, textState, typeState)
@@ -357,8 +360,9 @@ private fun NMessageItem(entry: NMessageEntry, onClose: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
 
-    LaunchedEffect(entry.id, spec.duration, hovered) {
-        if (spec.duration > 0 && !(spec.keepAliveOnHover && hovered)) {
+    val paused = spec.keepAliveOnHover && hovered
+    LaunchedEffect(entry.id, spec.duration, paused) {
+        if (spec.duration > 0 && !paused) {
             delay(spec.duration)
             onClose()
         }
